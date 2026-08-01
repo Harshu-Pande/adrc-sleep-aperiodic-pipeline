@@ -21,10 +21,10 @@ mis-staged night.
 """
 from __future__ import annotations
 
-import glob
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import mne
 import numpy as np
@@ -83,41 +83,158 @@ class StageInfo:
 
 # ---------------------------------------------------------------------------
 # finding the scoring file
+#
+# This is where a hundreds-of-files run goes wrong quietly. Handing SP001_N2's scoring
+# to SP001_N1 produces a completely plausible-looking result that is completely wrong,
+# so the matcher below is deliberately paranoid: it indexes the candidate files once,
+# assigns each candidate to the recording that OWNS it, and refuses to guess when two
+# candidates are equally good.
 # ---------------------------------------------------------------------------
+SCORING_EXTS = {".xlsx", ".xls", ".csv", ".tsv", ".txt"}
+
+# One index per set of search roots, shared across every recording in a batch. Without
+# this, N recordings x M patterns x a recursive walk is minutes of pure directory I/O.
+_INDEX_CACHE: Dict[tuple, List[Path]] = {}
+
+
+@dataclass
+class PairResult:
+    """The outcome of looking for one recording's scoring file."""
+    path: Optional[Path] = None
+    note: str = ""
+    candidates: List[Path] = field(default_factory=list)
+    ambiguous: bool = False
+
+    def __bool__(self) -> bool:
+        return self.path is not None
+
+
+def _search_roots(edf_path: Path, cfg: Config) -> List[Path]:
+    hyp = cfg.section("hypnogram")
+    roots: List[Path] = [edf_path.parent]
+    for d in (hyp.get("search_dirs") or []):
+        roots.append(cfg.resolve_path(str(d)))
+    if bool(hyp.get("search_input_root", True)):
+        try:
+            roots.append(cfg.input_dir)
+        except Exception:
+            pass
+    seen, out = set(), []
+    for r in roots:
+        key = str(r)
+        if key not in seen and r.exists():
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def _scoring_index(roots: Sequence[Path]) -> List[Path]:
+    """Every plausible scoring file under the search roots, indexed once per batch."""
+    key = tuple(sorted(str(r) for r in roots))
+    cached = _INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    found: Dict[str, Path] = {}
+    for root in roots:
+        for p in root.rglob("*"):
+            if (p.is_file() and not p.name.startswith(("~$", "."))
+                    and p.suffix.lower() in SCORING_EXTS):
+                found[str(p.resolve())] = p
+    index = sorted(found.values(), key=lambda p: (len(p.parts), str(p)))
+    _INDEX_CACHE[key] = index
+    return index
+
+
+def _recording_stems(roots: Sequence[Path], file_glob: str = "*.edf") -> List[str]:
+    """Stems of every recording under the search roots, used for the ownership rule."""
+    stems: set = set()
+    for root in roots:
+        for p in root.rglob(file_glob):
+            if p.is_file() and p.suffix.lower() not in SCORING_EXTS:
+                stems.add(p.stem)
+    return sorted(stems, key=len, reverse=True)
+
+
+def _owner_stem(candidate: Path, stems: Sequence[str]) -> Optional[str]:
+    """Which recording does this scoring file belong to?
+
+    The owner is the recording stem that is the LONGEST prefix of the candidate's name.
+    ``SP001_N1_EpochReport.xlsx`` is owned by ``SP001_N1``, never by ``SP001`` or
+    ``SP001_N2`` - which is exactly the confusion that would otherwise pair the wrong
+    night's sleep scoring to a recording and produce silently wrong results.
+    """
+    name = candidate.stem.lower()
+    for s in stems:                      # already sorted longest-first
+        if name.startswith(s.lower()):
+            return s
+    return None
+
+
 def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
-                        explicit: Optional[str] = None) -> Optional[Path]:
+                        explicit: Optional[str] = None) -> PairResult:
     """Locate the scoring file for one recording.
 
-    Order: an explicit path (from the manifest) wins; then each pattern in
-    ``hypnogram.file_patterns`` is tried in the recording's own folder, then in
-    each ``hypnogram.search_dirs``. Patterns may use ``{stem}`` and ``{participant}``
-    and may contain glob wildcards.
+    Order of preference: an explicit path (from the manifest) wins; then each pattern in
+    ``hypnogram.file_patterns``, tried against an index of every candidate file under the
+    recording's own folder, ``hypnogram.search_dirs`` and the input root. Patterns may use
+    ``{stem}`` and ``{participant}`` and may contain glob wildcards.
+
+    Two guards make this safe on a folder of hundreds of nights:
+
+    * **ownership** - a candidate whose name begins with a *different* recording's stem is
+      rejected outright, so ``SP001_N2_EpochReport.xlsx`` can never be handed to
+      ``SP001_N1``;
+    * **ambiguity** - if a pattern matches two files that both plausibly belong to this
+      recording, that is reported rather than resolved by sort order.
     """
+    edf_path = Path(edf_path)
+    stem = edf_path.stem
+
     if explicit:
         p = Path(str(explicit)).expanduser()
         if not p.is_absolute():
             p = cfg.resolve_path(str(explicit))
-        return p if p.exists() else None
+        if p.exists():
+            return PairResult(path=p, note="from the manifest")
+        return PairResult(note=f"manifest points at {p}, which does not exist")
 
-    edf_path = Path(edf_path)
-    stem = edf_path.stem
-    patterns = cfg.section("hypnogram").get("file_patterns") or []
-    search_dirs: List[Path] = [edf_path.parent]
-    for d in (cfg.section("hypnogram").get("search_dirs") or []):
-        search_dirs.append(cfg.resolve_path(str(d)))
+    hyp = cfg.section("hypnogram")
+    roots = _search_roots(edf_path, cfg)
+    if not roots:
+        return PairResult(note="no existing folder to search")
+    index = _scoring_index(roots)
+    stems = _recording_stems(roots, str(cfg.get("io", "file_glob", "*.edf") or "*.edf"))
+    if stem not in stems:
+        stems = sorted(set(stems) | {stem}, key=len, reverse=True)
 
-    for directory in search_dirs:
-        if not directory.exists():
+    # Reject anything that demonstrably belongs to a different recording.
+    owned = [p for p in index if (_owner_stem(p, stems) or stem) == stem]
+
+    for pattern in (hyp.get("file_patterns") or []):
+        filled = str(pattern).format(stem=stem, participant=participant or stem)
+        matches = [p for p in owned if fnmatch(p.name.lower(), filled.lower())]
+        if not matches:
             continue
-        for pattern in patterns:
-            filled = str(pattern).format(stem=stem, participant=participant or stem)
-            matches = sorted(glob.glob(str(directory / filled)))
-            # never mistake the recording itself (or another EDF) for a scoring file
-            matches = [m for m in matches
-                       if Path(m).suffix.lower() in {".xlsx", ".xls", ".csv", ".tsv", ".txt"}]
-            if matches:
-                return Path(matches[0])
-    return None
+        if len(matches) == 1:
+            return PairResult(path=matches[0], note=f"matched {pattern!r}")
+        # Several candidates own by this recording. Prefer the shortest name (the least
+        # decorated), but say so - a tie here is a naming problem worth knowing about.
+        matches = sorted(matches, key=lambda p: (len(p.name), str(p)))
+        return PairResult(path=matches[0], candidates=matches, ambiguous=True,
+                          note=(f"{len(matches)} files matched {pattern!r}; used "
+                                f"{matches[0].name}. Others: "
+                                f"{', '.join(m.name for m in matches[1:4])}"))
+    n_seen = len(index)
+    n_owned = len(owned)
+    return PairResult(note=(
+        f"searched {len(roots)} folder tree(s) ({', '.join(str(r) for r in roots)}) and "
+        f"found {n_seen} candidate file(s), {n_owned} of which could belong to "
+        f"{stem!r}; none matched any of {hyp.get('file_patterns')}"))
+
+
+def clear_pairing_cache() -> None:
+    """Drop the cached scoring-file index (used by the tests and between batches)."""
+    _INDEX_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -320,21 +437,26 @@ def attach_stages(raw: mne.io.BaseRaw, cfg: Config, edf_path: str | Path,
         return raw, st
 
     # ---------------- sidecar ----------------
-    path = find_hypnogram_file(edf_path, participant, cfg, explicit=explicit_path)
-    if path is None:
-        msg = (f"No sleep-scoring file found for {Path(edf_path).name}. Tried "
-               f"{hyp.get('file_patterns')} next to the recording"
-               + (f" and in {hyp.get('search_dirs')}" if hyp.get("search_dirs") else "") + ".")
+    pair = find_hypnogram_file(edf_path, participant, cfg, explicit=explicit_path)
+    if not pair:
+        msg = (f"No sleep-scoring file found for {Path(edf_path).name} ({pair.note}).")
         if source == "sidecar":
             raise FileNotFoundError(
                 msg + "\nEither put the scoring file beside the recording, add its folder "
                       "to hypnogram.search_dirs, add a `hypnogram` column to your manifest, "
-                      "or set hypnogram.source to 'none' to analyse the night unstaged.")
+                      "or set hypnogram.source to 'none' to analyse the night unstaged.\n"
+                      "Run `adrc-pipeline preflight --input-dir ...` to see the pairing for "
+                      "every recording at once.")
         st.warnings.append(msg)
         warn(msg + " Analysing the night unstaged.")
         return raw, st
+    path = pair.path
+    if pair.ambiguous:
+        st.warnings.append(f"Ambiguous scoring match: {pair.note}")
+        warn(f"More than one scoring file could belong to {Path(edf_path).name}: "
+             f"{pair.note}. Rename them or use a manifest so the pairing is unambiguous.")
 
-    info(f"  Scoring file: {path}")
+    info(f"  Scoring file: {path}  ({pair.note})")
     stages_raw, times_raw, n_rows = read_scoring_table(path, cfg)
     st.source, st.path, st.n_rows_read = "sidecar", str(path), n_rows
     info(f"  Rows (scored epochs): {n_rows}")

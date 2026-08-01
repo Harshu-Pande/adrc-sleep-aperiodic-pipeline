@@ -82,19 +82,41 @@ the QC report and the master CSV.
 
 | Function | On/off | What and why |
 |---|---|---|
-| `find_hypnogram_file` | ON | Tries each pattern in `hypnogram.file_patterns` (which may use `{stem}` and `{participant}`) beside the recording, then in each `search_dirs`. A manifest `hypnogram` column overrides everything. Never mistakes another `.edf` for scoring. |
+| `find_hypnogram_file` | ON | Builds a **cached index** of every candidate scoring file under the recording's folder, `hypnogram.search_dirs` and the input root (all recursive), then tries each pattern in `hypnogram.file_patterns` against it. Indexing once matters: N recordings × M patterns × a fresh directory walk is minutes of pure I/O on a folder of hundreds of nights. A manifest `hypnogram` column overrides everything. |
+| — *ownership rule* | ON | **The guard that prevents a silently ruined study.** Each candidate is assigned to the recording whose stem is the *longest prefix* of its name, and a candidate owned by someone else is rejected outright — so `SP001_N2_EpochReport.xlsx` can never be handed to `SP001_N1.edf`. That mistake produces a completely plausible, completely wrong result, so it is blocked structurally rather than by sort order. |
+| — *ambiguity* | ON | If two files both plausibly belong to one recording, the most likely is used **and reported** (`pairing_ambiguous`), never resolved quietly. |
 | `read_scoring_table` | ON | Reads `.xlsx` / `.xls` / `.csv` / `.tsv`. Auto-detects whether row 1 is a header. If the file *does* have named columns, a name match beats the configured position — so a lab adding a column to its export doesn't break the read. |
-| `_time_of_day_seconds` | — | Parses `"HH:MM:SS"`, datetimes, and **Excel time serials** (a bare time in Excel is a float in [0,1)). Returns `None` rather than guessing. |
+| `_time_of_day_seconds` | — | Parses `"HH:MM:SS"`, `datetime.time`, `datetime`, and **Excel time serials**. Real Epoch Reports need all of these in ONE column: the scoring software writes a running Excel serial, so crossing midnight rolls it past 1.0 and openpyxl hands back a `time` for rows before midnight and a `datetime` pinned to 1900-01-01 for rows after. Returns `None` rather than guessing. |
 | `_unwrap_clock` | — | A night runs 21:58 → 06:31, so the raw times fall off a cliff at midnight. Adds a day whenever the series steps backwards, turning it into a continuous timeline. |
 | `attach_stages` | ON | Ties it together: embedded stages if the EDF has them (`source: auto`), else the sidecar file. Converts clock times to offsets, clips to the recording, attaches canonical labels as MNE annotations. |
 | — *alignment checks* | ON | Consecutive scored epochs must land `epoch_sec` apart; the scoring must cover a sensible share of the recording; zero overlap raises a **hard error naming the three likely causes**. Everything else sets `alignment_ok = False` and is reported everywhere. |
 | `stages_available` | — | Which canonical stages are present and configured for analysis, in the configured display order — so every figure across the cohort lists stages the same way. |
+
+**`L` and `M` are not sleep stages.** ADRC Epoch Reports open with a run of `L` rows (the
+lights-on setup period) and contain occasional `M` rows (movement time). Both map to
+`LIGHTS` / `MOVEMENT`, both are in `NON_SLEEP_STAGES`, and both are therefore counted and
+reported (`scored_minutes_LIGHTS`) but never fitted. Treating `L` as wake would pour setup
+artifact into the wake exponent, in the direction that flattens the slope.
 
 **Why so much machinery for reading a spreadsheet:** a misaligned hypnogram produces
 results that look completely normal and are entirely wrong. It is the one failure in this
 pipeline that cannot be caught by eye.
 
 ---
+
+## `preflight.py` — check the folder before spending hours on it
+
+`preflight()` walks every recording and, **without loading any signal data**, reports the
+parsed participant and night, the channel that would be analysed, the duration and start
+clock, the scoring file it paired with and why, whether the two overlap in time, and what
+stage labels the scoring contains. `log_report()` prints it; the CLI writes a per-recording
+CSV and exits non-zero if anything would fail.
+
+`gate_batch()` is the fast half of the same thing, run automatically by `run_batch()`. It
+checks pairing only — no scoring files are opened — so it stays quick on a large folder,
+and with `hypnogram.strict_pairing` it **raises before any processing starts** if a
+recording has no scoring file. Discovering that three hours into a run, after those nights
+were quietly analysed unstaged, is the outcome this exists to prevent.
 
 ## `metadata.py` — participant, night, and the join key
 
@@ -266,12 +288,13 @@ independent observations inflates significance. See methods §1.9.
 
 ## `cli.py` and `gui.py`
 
-The CLI exposes `run`, `inspect`, `stages`, `gui`, `webgui`, `export` and `config`, with
-`--set section.key=value` to override any setting for one run.
+The CLI exposes `run`, `preflight`, `inspect`, `stages`, `gui`, `webgui`, `export` and
+`config`, with `--set section.key=value` to override any setting for one run.
 
-`inspect` and `stages` exist for a specific reason: on new data the two things most likely
-to be wrong are *which channel* and *whether the scoring lines up*, and both are cheap to
-check before committing to a full run.
+`preflight`, `inspect` and `stages` exist for a specific reason: on new data the things most
+likely to be wrong are *which channel*, *which scoring file*, and *whether the two line up*
+— and all three are cheap to check before committing hours to a full run. `preflight` does
+all of it for a whole folder at once and is the command to run first on any new dataset.
 
 The desktop GUI is Tkinter with drag-and-drop (optional `tkinterdnd2`; falls back to Browse
 buttons). Every setting has hover help written in the same voice as this document. It runs

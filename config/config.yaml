@@ -112,20 +112,47 @@ hypnogram:
   #   "none"     = ignore stages entirely and analyse the whole night in
   #                fixed-length windows (a pipeline smoke-test, not real science).
   source: "auto"
-  # How to FIND the sidecar file for a recording. Each pattern may use
-  # {stem} (the .edf filename without extension) and {participant}. They are tried
-  # in order, first in the recording's own folder, then in each search_dir.
+  # How to FIND the sidecar file for a recording. Each pattern may use {stem} (the
+  # .edf filename without its extension) and {participant}, and may contain glob
+  # wildcards. They are tried IN ORDER, against an index of every candidate file
+  # under the search locations, so the most specific naming wins.
+  #
+  # The ADRC export is "{stem}_EpochReport.xlsx" (SP001_N1.edf -> SP001_N1_EpochReport.xlsx),
+  # which is why that is first.
   file_patterns:
+    - "{stem}_EpochReport.xlsx"
+    - "{stem}_EpochReport.xls"
     - "{stem}.xlsx"
     - "{stem}.csv"
     - "{stem}_excel.xlsx"
     - "{stem}_stages.xlsx"
     - "{stem}_hypnogram.csv"
+    - "{stem}*.xlsx"
+    - "{stem}*.xls"
+    - "{stem}*.csv"
+    # LAST resort, and deliberately last: matching on participant alone cannot tell
+    # night 1 from night 2. It is only safe when a participant has a single night.
     - "{participant}*.xlsx"
     - "{participant}*.csv"
-  # Extra folders to search for scoring files (e.g. if scoring lives elsewhere).
-  # Relative paths resolve against the repo root. [] = only look next to the .edf.
+  # Extra folders to search for scoring files, searched RECURSIVELY. Use this when the
+  # scoring lives in its own tree (e.g. data/edf/*.edf and data/scoring/*.xlsx).
+  # Relative paths resolve against the repo root. [] = see search_input_root below.
   search_dirs: []
+  # Also search the whole io.input_dir tree. This is what makes a "dump both folders in"
+  # layout work without configuring anything.
+  search_input_root: true
+  # Refuse to START a batch if any recording has no scoring file.
+  #
+  # This matters more than it looks. Processing hundreds of overnight studies takes
+  # hours; without this, an unpaired recording would be quietly analysed unstaged and
+  # you would find out at the end. Set to false to process the paired ones and skip
+  # the rest. Run `adrc-pipeline preflight` to see the pairing for every file first.
+  #
+  # SAFETY NOTE: a scoring file whose name begins with a DIFFERENT recording's stem is
+  # never offered to this one - so SP001_N2_EpochReport.xlsx can never be paired to
+  # SP001_N1.edf, which would otherwise produce a completely plausible, completely
+  # wrong result.
+  strict_pairing: true
   # Length of one scored epoch in the scoring file, in seconds (AASM: 30).
   epoch_sec: 30.0
   # Which COLUMN holds what, as 0-based indices, matching the ADRC export:
@@ -141,6 +168,15 @@ hypnogram:
   # Canonical set: W (wake), N1, N2, N3 (slow-wave), R (REM). Matching is
   # case-insensitive and ignores spaces. Anything not listed here is kept as-is
   # (uppercased) so you will SEE unexpected labels rather than silently lose them.
+  #
+  # Three of these are NOT sleep stages and are counted but never fitted:
+  #   L / LIGHTS   the lights-on period before lights-out, while the participant is
+  #                being set up. ADRC Epoch Reports open with a run of "L" rows.
+  #                These are the noisiest minutes of the night and are not scored
+  #                sleep or scored wake. If "L" means something else in your lab,
+  #                change it here.
+  #   M / MOVEMENT movement time.
+  #   UNSCORED     epochs the scorer left blank or marked "?".
   stage_aliases:
     w: "W"
     wake: "W"
@@ -162,10 +198,18 @@ hypnogram:
     "5": "R"
     unscored: "UNSCORED"
     "?": "UNSCORED"
+    "": "UNSCORED"
     movement: "MOVEMENT"
     m: "MOVEMENT"
+    mt: "MOVEMENT"
+    l: "LIGHTS"
+    lights: "LIGHTS"
+    lighton: "LIGHTS"
+    lightson: "LIGHTS"
+    lightsoff: "LIGHTS"
+    lo: "LIGHTS"
   # Stages to actually analyse. null = every stage found in the scoring file.
-  # UNSCORED / MOVEMENT are always dropped.
+  # UNSCORED / MOVEMENT / LIGHTS are always dropped.
   stages_to_analyze: ["W", "N1", "N2", "N3", "R"]
   # Don't bother fitting a stage with fewer than this many CLEAN epochs - the fit
   # would be too noisy to interpret. (10 x 30 s = 5 minutes.)

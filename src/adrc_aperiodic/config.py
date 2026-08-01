@@ -50,10 +50,15 @@ DEFAULTS: Dict[str, Any] = {
     },
     "hypnogram": {
         "source": "auto",
-        "file_patterns": ["{stem}.xlsx", "{stem}.csv", "{stem}_excel.xlsx",
-                          "{stem}_stages.xlsx", "{stem}_hypnogram.csv",
+        "file_patterns": ["{stem}_EpochReport.xlsx", "{stem}_EpochReport.xls",
+                          "{stem}.xlsx", "{stem}.csv",
+                          "{stem}_excel.xlsx", "{stem}_stages.xlsx",
+                          "{stem}_hypnogram.csv",
+                          "{stem}*.xlsx", "{stem}*.xls", "{stem}*.csv",
                           "{participant}*.xlsx", "{participant}*.csv"],
         "search_dirs": [],
+        "search_input_root": True,
+        "strict_pairing": True,
         "epoch_sec": 30.0,
         "columns": {"stage": 1, "time": 2, "epoch_number": 0},
         "has_header": "auto",
@@ -63,8 +68,10 @@ DEFAULTS: Dict[str, Any] = {
             "n2": "N2", "s2": "N2", "2": "N2",
             "n3": "N3", "s3": "N3", "s4": "N3", "sws": "N3", "3": "N3", "4": "N3",
             "r": "R", "rem": "R", "5": "R",
-            "unscored": "UNSCORED", "?": "UNSCORED",
-            "movement": "MOVEMENT", "m": "MOVEMENT",
+            "unscored": "UNSCORED", "?": "UNSCORED", "": "UNSCORED",
+            "movement": "MOVEMENT", "m": "MOVEMENT", "mt": "MOVEMENT",
+            "l": "LIGHTS", "lights": "LIGHTS", "lighton": "LIGHTS",
+            "lightson": "LIGHTS", "lightsoff": "LIGHTS", "lo": "LIGHTS",
         },
         "stages_to_analyze": ["W", "N1", "N2", "N3", "R"],
         "min_clean_epochs": 10,
@@ -139,7 +146,13 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 # Stages that are never analysed even if they appear in the scoring file.
-NON_SLEEP_STAGES = {"UNSCORED", "MOVEMENT", "ARTIFACT", "NOTSCORED", "NAN", ""}
+#
+# LIGHTS is here because ADRC Epoch Report exports open with a run of "L" rows - the
+# lights-on period before lights-out, while the participant is being set up. Those epochs
+# are not scored sleep or scored wake, and they are the noisiest minutes of the night, so
+# they are counted and shown in the stage table but never fitted. If "L" means something
+# else in your lab, remap it in hypnogram.stage_aliases.
+NON_SLEEP_STAGES = {"UNSCORED", "MOVEMENT", "LIGHTS", "ARTIFACT", "NOTSCORED", "NAN", ""}
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:

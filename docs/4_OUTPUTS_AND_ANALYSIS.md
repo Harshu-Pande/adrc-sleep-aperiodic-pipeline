@@ -12,6 +12,7 @@ outputs/
 ├── cohort_report.html               ★ START HERE — the readable summary
 ├── gallery.html                     every night's overview figure, one page
 ├── master_everything.csv            ★ ONE WIDE ROW PER NIGHT
+├── preflight_pairing.csv            which scoring file each night paired with, and why
 ├── combined_aperiodic_results.csv   long format: one row per stage × segment
 ├── figures/                         cohort figures (300 dpi PNG)
 ├── statistics/                      the numbers behind each figure
@@ -28,6 +29,11 @@ outputs/
 **Three-column rule:** before reading any result, check these three columns of the master
 CSV — `hypnogram_alignment_ok`, `pct_epochs_kept`, and the `{STAGE}_clean_minutes` for the
 stage you care about. They decide whether the rest of the row means anything.
+
+**And before the run at all:** `adrc-pipeline preflight --input-dir ...` writes a
+`preflight.csv` with one row per recording showing which scoring file it paired with,
+whether the two overlap in time, and what stage labels the scoring contains. A batch also
+writes `preflight_pairing.csv` from the automatic pre-run check.
 
 ---
 
@@ -65,7 +71,7 @@ One row per night. Grouped below.
 | `hypnogram_first_epoch_clock`, `_last_epoch_clock` | sanity check against the recording start |
 | `hypnogram_unknown_labels` | labels not in `stage_aliases` — add them and re-run |
 | `hypnogram_warnings` | everything the loader was unhappy about |
-| `scored_minutes_{STAGE}` | sleep architecture as scored, before any rejection |
+| `scored_minutes_{STAGE}` | sleep architecture as scored, before any rejection. Includes `scored_minutes_LIGHTS` (the `L` lights-on setup period) and `scored_minutes_MOVEMENT` — **counted and reported, but never fitted**, because neither is scored sleep or scored wake |
 
 ### D. Artifact handling
 | Column | Meaning |
@@ -223,6 +229,9 @@ choice. A low correlation means the band is doing real work and should be pre-re
 
 ## 4.6 How to read a new run in five minutes
 
+0. **`preflight.csv`** (or `preflight_pairing.csv`) — did every night pair with the right
+   scoring file? Anything with a `FAIL` status, or `pairing_ambiguous = True`, is not a
+   result yet.
 1. **`gallery.html`** — click **"⚠ Alignment failed"**. If anything appears there, fix it
    before reading anything else.
 2. **`cohort_report.html`** → "Key takeaways" at the top.

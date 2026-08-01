@@ -19,7 +19,8 @@ from adrc_aperiodic import io_edf
 from adrc_aperiodic.batch import find_recordings, order_master_columns, run_batch
 from adrc_aperiodic.config import Config
 from adrc_aperiodic.hypnogram import (_time_of_day_seconds, _unwrap_clock, attach_stages,
-                                      find_hypnogram_file, read_scoring_table)
+                                      clear_pairing_cache, find_hypnogram_file,
+                                      read_scoring_table)
 from adrc_aperiodic.metadata import MetadataResolver
 from adrc_aperiodic.pipeline import run_pipeline
 
@@ -60,7 +61,7 @@ def test_edf_roundtrip(one_night):
     assert raw.times[-1] > 3600          # ~2 hours
     start = io_edf.measurement_start_seconds(raw)
     assert start is not None
-    assert io_edf.format_clock(start) == "22:15:00"
+    assert io_edf.format_clock(start) == "22:45:11"
 
 
 def test_non_eeg_channels_are_retyped():
@@ -115,10 +116,17 @@ def test_midnight_unwrap():
 
 
 def test_hypnogram_finds_and_aligns(base_cfg, one_night):
-    path = find_hypnogram_file(one_night["edf"], "SP001", base_cfg)
-    assert path is not None and path.suffix == ".xlsx"
-    stages, times, n = read_scoring_table(path, base_cfg)
+    """The real ADRC export: SP001_N1_EpochReport.xlsx, three unlabelled columns,
+    mixed datetime.time / datetime cells, and a night that crosses midnight."""
+    pair = find_hypnogram_file(one_night["edf"], "SP001", base_cfg)
+    assert pair, pair.note
+    assert pair.path.name == "SP001_N1_EpochReport.xlsx"
+    assert not pair.ambiguous
+    stages, times, n = read_scoring_table(pair.path, base_cfg)
     assert n == len(one_night["stages"])
+    # the awkward bit: one column, two Python types, because Excel rolls past midnight
+    kinds = {type(v).__name__ for v in times}
+    assert {"time", "datetime"} <= kinds, f"expected mixed time cell types, got {kinds}"
 
     raw, _ = io_edf.load_edf_as_raw(str(one_night["edf"]))
     raw, info = attach_stages(raw, base_cfg, one_night["edf"], participant="SP001")
@@ -126,11 +134,64 @@ def test_hypnogram_finds_and_aligns(base_cfg, one_night):
     assert info.alignment_ok
     assert info.median_step_sec == pytest.approx(30.0, abs=0.5)
     assert info.coverage_pct > 95
-    # every stage the generator wrote should have come back with the right count
+    assert info.n_rows_unparsed == 0
+    assert info.unknown_labels == []
+    # every label the generator wrote should come back, mapped to its canonical name
     from collections import Counter
-    truth = Counter(one_night["stages"])
+    canon = {"L": "LIGHTS", "M": "MOVEMENT"}
+    truth = Counter(canon.get(s, s) for s in one_night["stages"])
     for stage, n_true in truth.items():
-        assert info.stage_counts.get(stage, 0) == n_true
+        assert info.stage_counts.get(stage, 0) == n_true, stage
+
+
+def test_lights_and_movement_are_never_analysed(base_cfg, one_night):
+    """`L` (lights-on setup) and `M` (movement) are counted but must never be fitted -
+    they are the noisiest minutes of the night and are not scored sleep."""
+    result = run_pipeline(str(one_night["edf"]), cfg=base_cfg)
+    fitted = set(result.results_df["stage"].astype(str))
+    assert not ({"L", "M", "LIGHTS", "MOVEMENT"} & fitted), fitted
+    m = result.master_record
+    # ...but they ARE reported, so a night that is mostly lights-on is visible
+    assert float(m.get("scored_minutes_LIGHTS", 0)) > 0
+    assert "LIGHTS_exponent" not in m
+
+
+def test_scoring_never_paired_to_the_wrong_night(base_cfg, tmp_path):
+    """The failure that would silently ruin a whole study: handing SP001_N2's scoring
+    to SP001_N1. A candidate owned by a different recording must be rejected."""
+    for stem in ["SP001_N1", "SP001_N2"]:
+        (tmp_path / f"{stem}.edf").write_bytes(b"0" * 16)
+        (tmp_path / f"{stem}_EpochReport.xlsx").write_bytes(b"0" * 16)
+    base_cfg.data["io"]["input_dir"] = str(tmp_path)
+    clear_pairing_cache()
+
+    for stem in ["SP001_N1", "SP001_N2"]:
+        pair = find_hypnogram_file(tmp_path / f"{stem}.edf", "SP001", base_cfg)
+        assert pair.path.name == f"{stem}_EpochReport.xlsx", (stem, pair.note)
+        assert not pair.ambiguous
+
+
+def test_scoring_found_in_a_separate_folder(base_cfg, tmp_path):
+    """The 'dump the EDFs in one folder and the spreadsheets in another' layout."""
+    (tmp_path / "edf").mkdir()
+    (tmp_path / "scoring").mkdir()
+    (tmp_path / "edf" / "SP007_N1.edf").write_bytes(b"0" * 16)
+    target = tmp_path / "scoring" / "SP007_N1_EpochReport.xlsx"
+    target.write_bytes(b"0" * 16)
+    base_cfg.data["io"]["input_dir"] = str(tmp_path)
+    clear_pairing_cache()
+
+    pair = find_hypnogram_file(tmp_path / "edf" / "SP007_N1.edf", "SP007", base_cfg)
+    assert pair.path == target, pair.note
+
+
+def test_unpaired_recording_is_reported(base_cfg, tmp_path):
+    (tmp_path / "SP009_N1.edf").write_bytes(b"0" * 16)
+    base_cfg.data["io"]["input_dir"] = str(tmp_path)
+    clear_pairing_cache()
+    pair = find_hypnogram_file(tmp_path / "SP009_N1.edf", "SP009", base_cfg)
+    assert not pair
+    assert "matched" in pair.note or "nothing" in pair.note
 
 
 def test_hypnogram_alias_mapping(base_cfg, tmp_path):
@@ -300,6 +361,70 @@ def test_biomarker_join_reports_unmatched(cohort_dir, tmp_path):
     out = biomarker_analysis(long, str(csv), "participant")
     assert "SP002" in out.get("unmatched_recordings", []) or out.get("note")
     assert "SP999" in out.get("unmatched_table_rows", []) or out.get("note")
+
+
+# ---------------------------------------------------------------------------
+# preflight — the check that runs before hours of processing
+# ---------------------------------------------------------------------------
+def test_preflight_passes_a_good_cohort(base_cfg, cohort_dir):
+    from adrc_aperiodic.preflight import OK, preflight, summarise
+    base_cfg.data["io"]["input_dir"] = str(cohort_dir)
+    df = preflight(base_cfg)
+    assert len(df) == 3
+    assert (df["status"] == OK).all(), df[["recording", "problems"]].to_dict("records")
+    assert df["scoring_file"].str.endswith("_EpochReport.xlsx").all()
+    assert (df["scored_analysable_epochs"] > 0).all()
+    assert (df["scoring_covers_pct"] > 90).all()
+    assert summarise(df)["fail"] == 0
+
+
+def test_preflight_flags_a_missing_scoring_file(base_cfg, cohort_dir, tmp_path):
+    """A recording with no scoring must be FAIL, and must say so by name."""
+    import shutil
+    from adrc_aperiodic.preflight import FAIL, preflight
+    work = tmp_path / "cohort"
+    shutil.copytree(cohort_dir, work)
+    (work / "SP002_N1_EpochReport.xlsx").unlink()
+    base_cfg.data["io"]["input_dir"] = str(work)
+
+    df = preflight(base_cfg)
+    row = df[df["recording"] == "SP002_N1.edf"].iloc[0]
+    assert row["status"] == FAIL
+    assert row["scoring_file"] == ""
+    assert "no scoring file" in row["problems"]
+
+
+def test_batch_refuses_to_start_when_a_night_is_unpaired(full_cfg, cohort_dir, tmp_path):
+    """Better to stop now than three hours into a run that was analysing nights unstaged."""
+    import shutil
+    work = tmp_path / "cohort"
+    shutil.copytree(cohort_dir, work)
+    (work / "SP003_N1_EpochReport.xlsx").unlink()
+    full_cfg.data["io"]["input_dir"] = str(work)
+    assert full_cfg.get("hypnogram", "strict_pairing") is True
+    with pytest.raises(FileNotFoundError, match="no sleep-scoring file"):
+        run_batch(cfg=full_cfg)
+
+
+def test_preflight_catches_a_scoring_file_from_the_wrong_night(base_cfg, one_night, tmp_path):
+    """Overlapping-in-name but not in time: the check that stops a plausible, wrong run."""
+    from datetime import datetime as _dt
+
+    from adrc_aperiodic.preflight import FAIL, preflight
+    work = tmp_path / "mismatch"
+    work.mkdir()
+    shutil_copy = __import__("shutil").copy
+    shutil_copy(one_night["edf"], work / "SP001_N1.edf")
+    # scoring for a daytime nap, nowhere near this night's 22:45 start
+    write_hypnogram(work / "SP001_N1_EpochReport.xlsx",
+                    make_hypnogram(60, np.random.default_rng(0)),
+                    _dt(2026, 3, 14, 9, 0, 0), 30.0)
+    base_cfg.data["io"]["input_dir"] = str(work)
+
+    df = preflight(base_cfg)
+    row = df.iloc[0]
+    assert row["status"] == FAIL
+    assert "does not overlap" in row["problems"]
 
 
 def test_master_column_ordering():

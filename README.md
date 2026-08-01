@@ -28,15 +28,32 @@ machine**, so it is safe for patient data.
 
 ## Quick start
 
-### No coding required
+### No coding, no admin password (recommended)
 
-Double-click **`Start Here (Mac).command`** (or **`Start Here (Windows).bat`**). The first
-run sets itself up and opens a small app window. Choose your folder of `.edf` nights, choose
-where results go, optionally point it at your participant biomarker CSV, press **▶ Run**.
+Open **Terminal** (⌘-Space → type `Terminal`), paste this one line, press Return:
+
+```bash
+cd ~/Desktop && curl -L https://github.com/Harshu-Pande/adrc-sleep-aperiodic-pipeline/archive/refs/heads/main.zip -o adrc.zip && unzip -oq adrc.zip && cd adrc-sleep-aperiodic-pipeline-main && chmod +x scripts/run.sh && ./scripts/run.sh gui
+```
+
+It downloads the program, sets itself up, and opens a small app window. Choose your folder
+of `.edf` nights, choose where results go, optionally point it at your participant biomarker
+CSV, press **▶ Run**.
+
+Afterwards, just double-click **`Start Here (Mac).command`** (or
+**`Start Here (Windows).bat`**) in the folder.
 
 **Then open `cohort_report.html`** in your output folder — that's the summary.
 
 > An 8-hour recording is not a 30-second one: expect a few minutes per night.
+>
+> Before a big batch, run **`./scripts/run.sh preflight --input-dir /path/to/nights`** — it
+> checks in seconds that every recording found its scoring file and that the two line up in
+> time, so you find out now rather than three hours in.
+
+> Windows, or prefer to download-and-double-click? See
+> **[Setup & Running](docs/2_SETUP_AND_RUNNING.md)**, which also covers the one-time macOS
+> security prompt.
 
 ### For developers
 
@@ -45,8 +62,9 @@ pip install .
 adrc-pipeline run --input-dir /path/to/nights --output results \
                   --participants /path/to/participants.csv
 
-adrc-pipeline inspect SP001_N1.edf     # channels, duration, start clock, annotations
-adrc-pipeline stages  SP001_N1.xlsx    # what the pipeline makes of your scoring file
+adrc-pipeline preflight --input-dir /path/to/nights   # CHECK THE WHOLE FOLDER FIRST
+adrc-pipeline inspect SP001_N1.edf                   # channels, duration, start clock
+adrc-pipeline stages  SP001_N1_EpochReport.xlsx      # what it makes of your scoring file
 adrc-pipeline gui                      # native desktop GUI
 adrc-pipeline config                   # print the resolved settings
 ```
@@ -129,6 +147,17 @@ adrc-pipeline run --set fooof.freq_range=[1,45] --set analysis.dose_stage=N3
 regex patterns in the config; or drop in a `manifest.csv`
 (see [`config/manifest_example.csv`](config/manifest_example.csv)) to override parsing and
 point each night at its scoring file explicitly.
+
+**Just drop the folders in.** `SP001_N1.edf` pairs with `SP001_N1_EpochReport.xlsx`
+automatically, and the recordings and spreadsheets do not have to live in the same folder —
+point `--input-dir` at a tree containing both. A scoring file whose name begins with a
+*different* recording's stem is rejected, so `SP001_N2`'s scoring can never be handed to
+`SP001_N1`; and `hypnogram.strict_pairing` stops a batch before it starts if any night is
+unpaired, rather than quietly analysing it unstaged.
+
+**`L` and `M` are not sleep stages.** ADRC Epoch Reports open with a run of `L` (lights-on
+setup) rows, and contain occasional `M` (movement) epochs. Both are counted and reported
+(`scored_minutes_LIGHTS`) but never fitted.
 
 **The participant id is the join key to your biomarker table** — see
 [`config/participants_example.csv`](config/participants_example.csv). The batch log prints

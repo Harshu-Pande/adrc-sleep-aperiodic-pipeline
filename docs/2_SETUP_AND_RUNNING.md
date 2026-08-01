@@ -17,6 +17,24 @@ Everything else installs itself on first run.
 
 ## A2. Running it
 
+### The no-admin-password route (recommended on a locked-down Mac)
+
+Double-clicking a downloaded `.command` file can trigger macOS's "unidentified developer"
+prompt, which asks for an admin password you may not have. Pasting one line into Terminal
+avoids that entirely — nothing is installed system-wide, so no password is needed.
+
+Open **Terminal** (⌘-Space → type `Terminal`), paste this one line, press Return:
+
+```bash
+cd ~/Desktop && curl -L https://github.com/Harshu-Pande/adrc-sleep-aperiodic-pipeline/archive/refs/heads/main.zip -o adrc.zip && unzip -oq adrc.zip && cd adrc-sleep-aperiodic-pipeline-main && chmod +x scripts/run.sh && ./scripts/run.sh gui
+```
+
+It downloads the program to your Desktop, sets itself up, and opens a small app window.
+Afterwards, just double-click **`Start Here (Mac).command`** in that folder — `run.sh`
+clears the quarantine flag on its first run, so the security prompt does not come back.
+
+### Or double-click
+
 | Your computer | Do this |
 |---|---|
 | **Mac** | Double-click **`Start Here (Mac).command`** |
@@ -24,6 +42,10 @@ Everything else installs itself on first run.
 
 A window opens. The **first run takes a few minutes** (it builds a private Python
 environment inside the project folder). Later runs start in seconds.
+
+> **macOS security prompt.** If macOS says the file "cannot be opened because it is from an
+> unidentified developer", either use the Terminal one-liner above, or right-click the file
+> → **Open** → **Open**. That is a per-file confirmation, not an admin password.
 
 Then, in the app:
 
@@ -56,34 +78,77 @@ ADRC0142_N1.edf ->  participant ADRC0142, night 1
 The participant id is not cosmetic — **it is the join key to your biomarker table**. The
 batch log prints every id it derived; check that list once at the start of a run.
 
-**Scoring files.** By default the pipeline looks next to each recording for
-`SP001_N1.xlsx`, `SP001_N1.csv`, `SP001_N1_excel.xlsx`, and a few other patterns. The
-expected shape is the ADRC export: three columns, no header needed —
+**Scoring files.** The expected shape is the ADRC **Epoch Report** export: three columns,
+no header needed —
 
 | | | |
 |---|---|---|
-| 1 | N2 | 22:41:30 |
-| 2 | N2 | 22:42:00 |
-| 3 | N3 | 22:42:30 |
+| 1 | L | 19:37:21 |
+| 2 | L | 19:37:51 |
+| … | | |
+| 19 | N1 | 19:46:21 |
+| 20 | N2 | 19:46:51 |
 
 epoch number (ignored) · stage label · **clock time of that epoch's start**.
 
-- Scoring in a **different folder**? Add it to `hypnogram.search_dirs` (or the "Extra
-  folder for scoring files" box in the app).
-- Names that **don't line up** at all? Use a manifest CSV with a `hypnogram` column —
-  see `config/manifest_example.csv`.
-- Different **stage labels** ("Stage2", "Wake", numeric codes)? They are already handled;
-  anything unusual is reported rather than silently dropped, and you add it once to
-  `hypnogram.stage_aliases`.
+Three details of that file are handled for you, because all three are easy to get wrong:
 
-**Check a scoring file before running the whole cohort:**
+- **`L` is not a sleep stage.** ADRC Epoch Reports open with a run of `L` rows — the
+  lights-on period while the participant is being set up. Those are the noisiest minutes
+  of the night and are neither scored sleep nor scored wake, so they are **counted and
+  reported** (`scored_minutes_LIGHTS`) but **never fitted**. `M` (movement time) is
+  treated the same way. If `L` means something else in your lab, remap it in
+  `hypnogram.stage_aliases`.
+- **The clock column has two different data types.** Excel stores a bare time before
+  midnight as a *time* and one after midnight as a *datetime* pinned to 1900-01-01, so a
+  single column comes back mixed. Both are parsed, and the midnight crossing is unwrapped.
+- **Naming.** `SP001_N1.edf` pairs with `SP001_N1_EpochReport.xlsx` out of the box.
+
+**Where the pipeline looks**, in order: next to the recording, then any folder in
+`hypnogram.search_dirs`, then the whole `io.input_dir` tree — all searched recursively. So
+the common layout of "all the EDFs in one folder, all the spreadsheets in another" works
+with no configuration at all; just point `--input-dir` at the folder containing both.
+
+**How it avoids pairing the wrong night.** A scoring file whose name begins with a
+*different* recording's stem is rejected outright, so `SP001_N2_EpochReport.xlsx` can never
+be handed to `SP001_N1.edf`. That mistake would produce a completely plausible and
+completely wrong result, which is why it is blocked structurally rather than by sort order.
+If two files genuinely both fit one recording, that ambiguity is reported instead of
+resolved silently.
+
+If names don't line up at all, use a manifest CSV with a `hypnogram` column — see
+`config/manifest_example.csv`.
+
+## A3b. Check the whole folder before you run it — do this every time
 
 ```bash
-./scripts/run.sh stages /path/to/SP001_N1.xlsx
+./scripts/run.sh preflight --input-dir /path/to/nights
 ```
 
-That prints exactly what the pipeline would make of it — the stage counts, the minutes per
-stage, and any label it did not recognise.
+This is the single most useful command in the repo when you have hundreds of files. In
+seconds, without loading any signal data, it tells you for **every** recording:
+
+- the participant and night it parsed (your biomarker join key);
+- which channel it would analyse, how long the recording is, and its start clock;
+- **which scoring file it paired with, and why**;
+- whether the scoring and the recording actually **overlap in time**;
+- what stage labels the scoring contains, and whether any are unrecognised.
+
+It prints a table, writes a per-recording CSV, and exits non-zero if anything would fail.
+Processing hundreds of overnight studies takes hours — finding out at the end that a dozen
+of them never found their scoring is the expensive mistake this prevents.
+
+The batch runs the *pairing* half of this automatically and, with
+`hypnogram.strict_pairing` (on by default), **refuses to start** if any recording is
+unpaired rather than quietly analysing it unstaged.
+
+**To look at one scoring file in detail:**
+
+```bash
+./scripts/run.sh stages /path/to/SP001_N1_EpochReport.xlsx
+```
+
+That prints the stage counts, the minutes per stage, and any label it did not recognise.
 
 ## A4. The participant / biomarker table
 
@@ -140,6 +205,9 @@ alternative web GUI).
 ## B2. Commands
 
 ```bash
+# ALWAYS start here on a new folder: pairing, channels, durations, time alignment
+PYTHONPATH=src python -m adrc_aperiodic.cli preflight --input-dir /path/to/EDFs
+
 # run the whole folder from config
 PYTHONPATH=src python -m adrc_aperiodic.cli run
 
@@ -159,7 +227,7 @@ PYTHONPATH=src python -m adrc_aperiodic.cli run
 … inspect /path/to/SP001_N1.edf
 
 # check what the pipeline makes of a scoring file
-… stages /path/to/SP001_N1.xlsx
+… stages /path/to/SP001_N1_EpochReport.xlsx
 
 # print the fully-resolved config and exit
 … config
@@ -228,6 +296,30 @@ scripts/            launchers (run.sh, run.bat) + the smart updater (update.py)
 ---
 
 # TROUBLESHOOTING
+
+### The batch refused to start: "N recording(s) have no sleep-scoring file"
+Deliberate. `hypnogram.strict_pairing` stops a run that would silently analyse those
+nights unstaged, before hours of processing rather than after. Run
+`adrc-pipeline preflight --input-dir ...` to see exactly which files and why, fix the
+pairing, or set `hypnogram.strict_pairing: false` to process the paired ones and skip the
+rest.
+
+### My scoring files are in a different folder from my recordings
+That works with no configuration: point `--input-dir` at the folder that contains **both**
+trees. The pipeline searches the recording's own folder, `hypnogram.search_dirs`, and the
+whole input tree, recursively. Confirm with `preflight` before running.
+
+### Could it pair the wrong night's scoring to a recording?
+No. A candidate whose filename begins with a different recording's stem is rejected, so
+`SP001_N2_EpochReport.xlsx` is never offered to `SP001_N1.edf`. If two files genuinely both
+fit one recording, `preflight` marks it ambiguous and names them rather than picking one
+quietly.
+
+### What is stage "L" in my scoring file?
+The lights-on setup period before lights-out. It is counted (`scored_minutes_LIGHTS`) but
+never fitted — it is not scored sleep or scored wake, and it is the noisiest part of the
+night. `M` (movement time) is handled the same way. Remap either in
+`hypnogram.stage_aliases` if your lab means something different by them.
 
 ### "No sleep-scoring file found"
 Run `adrc-pipeline stages <your file>` to confirm the file is readable, then either put it

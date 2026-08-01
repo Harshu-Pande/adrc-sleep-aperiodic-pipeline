@@ -28,9 +28,13 @@ import pandas as pd
 
 # Ground-truth exponents per stage. The ordering (N3 steepest, wake flattest) is the
 # direction reported in the sleep-aperiodic literature; the exact values are made up.
-STAGE_EXPONENTS: Dict[str, float] = {"W": 0.9, "N1": 1.1, "N2": 1.4, "N3": 1.8, "R": 1.2}
-# Rough per-stage amplitude in uV (N3 slow waves are big, REM is not).
-STAGE_AMPLITUDE_UV: Dict[str, float] = {"W": 25.0, "N1": 30.0, "N2": 45.0, "N3": 70.0, "R": 28.0}
+STAGE_EXPONENTS: Dict[str, float] = {"W": 0.9, "N1": 1.1, "N2": 1.4, "N3": 1.8, "R": 1.2,
+                                     # not sleep stages - the pipeline must exclude these
+                                     "L": 0.7, "M": 0.5}
+# Rough per-stage amplitude in uV (N3 slow waves are big, REM is not; lights-on setup and
+# movement time are large and messy, which is exactly why they must not be analysed).
+STAGE_AMPLITUDE_UV: Dict[str, float] = {"W": 25.0, "N1": 30.0, "N2": 45.0, "N3": 70.0,
+                                        "R": 28.0, "L": 55.0, "M": 130.0}
 # Oscillatory peaks FOOOF should find as PEAKS rather than absorb into the slope.
 # Peaks are kept a little above the bottom of the fit band: FOOOF cannot separate a
 # peak sitting exactly on the edge of its fit range from the aperiodic component, which
@@ -42,6 +46,8 @@ STAGE_PEAKS: Dict[str, List[Tuple[float, float]]] = {
     "N2": [(13.5, 1.2), (2.5, 0.6)],          # spindles + slow waves
     "N3": [(2.0, 1.4)],                       # slow-wave activity
     "R": [(6.5, 0.6)],                        # sawtooth-ish theta
+    "L": [(10.0, 0.8)],                       # eyes-open alpha during setup
+    "M": [],                                  # movement: broadband, no peak
 }
 DEFAULT_CHANNEL = "C3-A2"
 
@@ -89,11 +95,16 @@ def make_stage_series(n: int, sfreq: float, stage: str, rng: np.random.Generator
 # sleep architecture
 # ---------------------------------------------------------------------------
 def make_hypnogram(n_epochs: int, rng: np.random.Generator,
-                   epoch_sec: float = 30.0) -> List[str]:
-    """A plausible night: sleep-onset wake, then ~90-minute cycles with N3 loaded
-    early and REM loaded late (which is what makes the across-night analyses
-    meaningful on synthetic data)."""
-    stages: List[str] = []
+                   epoch_sec: float = 30.0, lights_epochs: int = 16) -> List[str]:
+    """A plausible night: a lights-on setup period, sleep-onset wake, then ~90-minute
+    cycles with N3 loaded early and REM loaded late (which is what makes the
+    across-night analyses meaningful on synthetic data).
+
+    ``lights_epochs`` reproduces the run of ``L`` rows that real ADRC Epoch Reports
+    open with - the period before lights-out while the participant is being set up.
+    Those are not sleep and not scored wake, and the pipeline must exclude them.
+    """
+    stages: List[str] = ["L"] * int(lights_epochs)
     # 10 minutes of wake before sleep onset
     stages += ["W"] * int(round(10 * 60 / epoch_sec))
     cycle_epochs = int(round(90 * 60 / epoch_sec))
@@ -111,10 +122,12 @@ def make_hypnogram(n_epochs: int, rng: np.random.Generator,
                 + ["N2"] * int(cycle_epochs * n2_share * 0.4)
                 + ["R"] * int(cycle_epochs * rem_share)
                 + ["W"] * int(cycle_epochs * w_share))
-        # a few random brief awakenings
+        # a few random brief awakenings, and the occasional movement-time epoch
         for _ in range(rng.integers(0, 3)):
             if plan:
                 plan[int(rng.integers(0, len(plan)))] = "W"
+        if len(plan) > 4 and rng.random() < 0.6:
+            plan[int(rng.integers(0, len(plan)))] = "M"
         stages += plan
         cycle += 1
     return stages[:n_epochs]
@@ -241,20 +254,50 @@ def write_edf(path: Path, signal_uv: np.ndarray, sfreq: float, channel: str,
 
 
 def write_hypnogram(path: Path, stages: Sequence[str], start: datetime,
-                    epoch_sec: float = 30.0, label_style: str = "aasm") -> None:
-    """Write a scoring file in the ADRC export shape: three UNLABELLED columns of
-    epoch number, stage label and clock time. Crosses midnight like a real night."""
+                    epoch_sec: float = 30.0, label_style: str = "aasm",
+                    excel_time_objects: bool = True) -> None:
+    """Write a scoring file in the real ADRC "Epoch Report" shape.
+
+    Three UNLABELLED columns - epoch number, stage label, clock time - and a night that
+    crosses midnight, exactly like the export the pipeline has to read.
+
+    ``excel_time_objects`` reproduces a genuinely awkward property of those files. The
+    scoring software writes a running Excel time serial, so crossing midnight rolls the
+    value past 1.0 into "day 1" - and openpyxl therefore hands back a ``datetime.time``
+    for rows before midnight and a ``datetime.datetime`` pinned to 1900-01-01 for rows
+    after it. One column, two Python types. Writing them the same way here means the
+    parser is tested against the real thing rather than a tidy version of it.
+    """
     aliases = {"aasm": {"W": "W", "N1": "N1", "N2": "N2", "N3": "N3", "R": "R"},
                "verbose": {"W": "Wake", "N1": "Stage1", "N2": "Stage2",
                            "N3": "Stage3", "R": "REM"},
                "numeric": {"W": "0", "N1": "1", "N2": "2", "N3": "3", "R": "5"}}[label_style]
-    rows = []
-    for i, stage in enumerate(stages):
-        t = start + timedelta(seconds=i * epoch_sec)
-        rows.append([i + 1, aliases.get(stage, stage), t.strftime("%H:%M:%S")])
-    df = pd.DataFrame(rows)
+    # non-sleep markers pass through unchanged in every labelling style
+    aliases = {**aliases, "L": "L", "M": "M"}
     path = Path(path)
-    if path.suffix.lower() in {".xlsx", ".xls"}:
+    is_excel = path.suffix.lower() in {".xlsx", ".xls"}
+
+    if is_excel and excel_time_objects:
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = f"{path.stem.replace('_EpochReport', '')}_Epoch Report"[:31]
+        midnight = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        for i, stage in enumerate(stages):
+            t = start + timedelta(seconds=i * epoch_sec)
+            ws.cell(row=i + 1, column=1, value=i + 1)
+            ws.cell(row=i + 1, column=2, value=aliases.get(stage, stage))
+            cell = ws.cell(row=i + 1, column=3,
+                           value=(t - midnight).total_seconds() / 86400.0)
+            cell.number_format = "h:mm:ss"
+        wb.save(path)
+        return
+
+    rows = [[i + 1, aliases.get(stage, stage),
+             (start + timedelta(seconds=i * epoch_sec)).strftime("%H:%M:%S")]
+            for i, stage in enumerate(stages)]
+    df = pd.DataFrame(rows)
+    if is_excel:
         df.to_excel(path, header=False, index=False)
     else:
         df.to_csv(path, header=False, index=False)
@@ -265,9 +308,9 @@ def write_hypnogram(path: Path, stages: Sequence[str], start: datetime,
 # ---------------------------------------------------------------------------
 def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7.0,
                    sfreq: float = 128.0, epoch_sec: float = 30.0, seed: int = 0,
-                   scoring_suffix: str = ".xlsx", label_style: str = "aasm",
+                   scoring_suffix: str = "_EpochReport.xlsx", label_style: str = "aasm",
                    channel: str = DEFAULT_CHANNEL,
-                   start_clock: str = "22:15:00") -> Tuple[Path, Path, List[str]]:
+                   start_clock: str = "22:45:11") -> Tuple[Path, Path, List[str]]:
     """Write one night's .edf plus its scoring file. Returns (edf, scoring, stages)."""
     rng = np.random.default_rng(seed)
     out_dir = Path(out_dir)
@@ -278,6 +321,8 @@ def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7
     signal = assemble_night(stages, sfreq, epoch_sec, rng)
     signal = inject_artifacts(signal, sfreq, stages, epoch_sec, rng)
 
+    # The default start time is late enough that even a short test night crosses
+    # midnight - which is the case the clock-unwrapping code has to get right.
     hh, mm, ss = (int(v) for v in start_clock.split(":"))
     start = datetime(2026, 3, 14, hh, mm, ss)
 
@@ -292,7 +337,7 @@ def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7
 
 def generate_cohort(out_dir: str | Path, n_participants: int = 3, nights: int = 1,
                     hours: float = 7.0, sfreq: float = 128.0, seed: int = 0,
-                    scoring_suffix: str = ".xlsx",
+                    scoring_suffix: str = "_EpochReport.xlsx",
                     write_participants_csv: bool = True) -> Path:
     """Write a small demo cohort plus a participant biomarker table to join to it."""
     out_dir = Path(out_dir)
@@ -329,7 +374,9 @@ def main() -> None:
     ap.add_argument("--hours", type=float, default=7.0)
     ap.add_argument("--sfreq", type=float, default=128.0)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--scoring", default=".xlsx", choices=[".xlsx", ".csv"])
+    ap.add_argument("--scoring", default="_EpochReport.xlsx",
+                choices=["_EpochReport.xlsx", ".xlsx", ".csv"],
+                help="Scoring-file naming. The default mirrors the real ADRC export.")
     args = ap.parse_args()
 
     out = generate_cohort(args.out, args.participants, args.nights, args.hours,

@@ -118,11 +118,26 @@ def run_batch(cfg: Optional[Config] = None, input_files: Optional[Iterable[Path]
 
     n_jobs = _resolve_n_jobs(cfg, len(files))
     banner(f"BATCH MODE: {len(files)} overnight recording(s), {n_jobs} parallel worker(s)")
+
+    # ---- pre-flight: confirm every recording found its scoring file --------------
+    # Processing a folder of overnight studies takes hours. Finding out at the end that
+    # half of them were analysed unstaged - or paired to the wrong night - is the
+    # expensive mistake, so the pairing is checked here first and (by default) an
+    # unpaired recording stops the run before any of that time is spent.
+    from .preflight import gate_batch
+    pairing = gate_batch(cfg, files)
+    if not pairing.empty:
+        pairing.to_csv(out_dir / "preflight_pairing.csv", index=False)
+
     # Print the participant ids we derived. They are the join key to the biomarker
     # table, so a typo here quietly empties the whole biomarker section later.
-    info("Participant ids parsed from filenames (these join to stats.participants_csv):")
-    for m in metas:
-        info(f"  {Path(m.path).name:<40} -> participant {m.participant!r}, night {m.night!r}")
+    info("\nParticipant ids parsed from filenames (these join to stats.participants_csv):")
+    preview = metas if len(metas) <= 25 else metas[:25]
+    for m in preview:
+        info(f"  {Path(m.path).name:<44} -> participant {m.participant!r}, night {m.night!r}")
+    if len(metas) > len(preview):
+        info(f"  ... and {len(metas) - len(preview)} more "
+             f"({len({m.participant for m in metas})} distinct participant ids in total)")
 
     payloads = [(str(f), cfg, m) for f, m in zip(files, metas)]
     outcomes: List[Any] = [None] * len(files)

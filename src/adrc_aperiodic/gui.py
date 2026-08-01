@@ -167,10 +167,22 @@ class App:
                     "(diagnosis, amyloid_status, sex…) becomes a group comparison. Leave "
                     "blank to skip that section.").pack(side="right")
 
-        self.run_btn = tk.Button(t, text="▶  Run pipeline", bg="#2a6f97", fg="white",
+        btns = tk.Frame(t)
+        btns.pack(fill="x", pady=10)
+        self.check_btn = tk.Button(btns, text="✓  Check my files first", bg="#e9edf2",
+                                   font=("Helvetica", 12), command=self._start_check,
+                                   height=2)
+        self.check_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        Tooltip(self.check_btn,
+                "Takes seconds. For every recording it shows which scoring file it paired "
+                "with, whether the two line up in time, and what stage labels the scoring "
+                "contains — WITHOUT processing anything. Worth doing every time you point "
+                "at a new folder: a full run takes hours, and this is how you find a "
+                "missing or mismatched spreadsheet now rather than at the end.")
+        self.run_btn = tk.Button(btns, text="▶  Run pipeline", bg="#2a6f97", fg="white",
                                  font=("Helvetica", 14, "bold"), command=self._start_run,
                                  activebackground="#245a7d", height=2)
-        self.run_btn.pack(fill="x", pady=10)
+        self.run_btn.pack(side="left", fill="x", expand=True)
 
         tk.Label(t, text="Progress", font=("Helvetica", 11, "bold")).pack(anchor="w")
         self.log = tk.Text(t, height=12, wrap="word", bg="#0f1b26", fg="#d5e2ee",
@@ -501,6 +513,64 @@ class App:
         cfg.validate()
         return cfg
 
+    # ---- check files (pre-flight) ----
+    def _start_check(self):
+        """Run the pre-flight check and show the result, without processing anything."""
+        if not self.input_dir and not self.input_files:
+            messagebox.showwarning("No recordings",
+                                   "Please choose a folder of recordings, or individual files.")
+            return
+        try:
+            cfg = self._apply_settings()
+        except Exception as exc:
+            messagebox.showerror("Invalid settings", str(exc))
+            return
+        self.check_btn.config(state="disabled", text="Checking…")
+        self.run_btn.config(state="disabled")
+        self._log_clear()
+        files = [Path(f) for f in self.input_files] if self.input_files else None
+        threading.Thread(target=self._check_worker, args=(cfg, files), daemon=True).start()
+
+    def _check_worker(self, cfg, files):
+        from .preflight import log_report, preflight
+        try:
+            df = preflight(cfg, files)
+            counts = log_report(df)
+            out = Path(cfg.output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            df.to_csv(out / "preflight.csv", index=False)
+            self.log_q.put(f"\nSaved the full report to {out / 'preflight.csv'}")
+            self.log_q.put(f"__CHECKED__{counts['fail']}|{counts['warn']}|{counts['n']}")
+        except Exception as exc:
+            self.log_q.put(f"\nERROR: {exc}")
+            self.log_q.put("__CHECKED__-1|0|0")
+
+    def _finish_check(self, payload: str):
+        self.check_btn.config(state="normal", text="✓  Check my files first")
+        self.run_btn.config(state="normal")
+        try:
+            fail, warn_n, total = (int(x) for x in payload.split("|"))
+        except Exception:
+            return
+        if fail < 0:
+            messagebox.showerror("Check failed", "See the progress log for details.")
+        elif fail:
+            messagebox.showwarning(
+                "Problems found",
+                f"{fail} of {total} recording(s) would fail.\n\nThe log lists each one and "
+                "why. The most common causes are a missing scoring spreadsheet, or a "
+                "spreadsheet whose times don't line up with the recording.\n\nFix those "
+                "before running — a full run takes hours.")
+        elif warn_n:
+            messagebox.showinfo(
+                "Mostly fine",
+                f"All {total} recording(s) paired, but {warn_n} have warnings. See the log; "
+                "they would still run.")
+        else:
+            messagebox.showinfo("All good",
+                                f"All {total} recording(s) found their scoring file and line "
+                                "up in time. You can press Run.")
+
     # ---- run ----
     def _start_run(self):
         if not self.input_dir and not self.input_files:
@@ -531,6 +601,7 @@ class App:
                 self._log_write(f"Saving this run to a new copy: {new}")
 
         self.run_btn.config(state="disabled", text="Running…")
+        self.check_btn.config(state="disabled")
         for b in (self.open_report_btn, self.open_gallery_btn, self.open_folder_btn,
                   self.export_btn):
             b.config(state="disabled")
@@ -573,6 +644,8 @@ class App:
                     self._finish(ok=True)
                 elif msg == "__FAILED__":
                     self._finish(ok=False)
+                elif msg.startswith("__CHECKED__"):
+                    self._finish_check(msg[len("__CHECKED__"):])
                 else:
                     self._log_write(msg)
         except queue.Empty:
@@ -581,6 +654,7 @@ class App:
 
     def _finish(self, ok: bool):
         self.run_btn.config(state="normal", text="▶  Run pipeline")
+        self.check_btn.config(state="normal")
         if ok:
             self._log_write("\n✓ Done.")
             for b in (self.open_report_btn, self.open_gallery_btn, self.open_folder_btn,

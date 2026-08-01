@@ -2,6 +2,8 @@
 
 Commands
   run       Process a folder (or one night) end-to-end. This is the usual command.
+  preflight Check a whole folder BEFORE running it: did every recording find its scoring
+            file, do the two line up in time, are the stage labels recognised.
   inspect   Show a recording's channels, duration, start time and any embedded stages.
   stages    Read a sleep-scoring file and show what the pipeline would make of it.
   gui       Launch the offline desktop GUI.
@@ -116,6 +118,28 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_preflight(args) -> int:
+    """Check a whole folder of nights before committing hours to processing it."""
+    from .preflight import log_report, preflight
+    cfg = _load(args)
+    setup_logging(None)
+    df = preflight(cfg, read_scoring=not args.quick)
+    counts = log_report(df)
+    out = Path(args.out) if args.out else (cfg.output_dir / "preflight.csv")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out, index=False)
+    print(f"\nFull per-recording report: {out}")
+    if counts["fail"]:
+        print(f"\n{counts['fail']} recording(s) would fail. Fix those before running the "
+              "batch - see the 'problems' column.")
+        return 1
+    if counts["warn"]:
+        print(f"\n{counts['warn']} recording(s) have warnings but would still run.")
+    else:
+        print("\nEverything checks out. You can run the batch.")
+    return 0
+
+
 def cmd_inspect(args) -> int:
     """Show what is inside a recording without running anything."""
     from .io_edf import describe_edf
@@ -143,6 +167,7 @@ def cmd_stages(args) -> int:
     """Read a scoring file and report what the pipeline would make of it."""
     from pathlib import Path as _P
 
+    from .config import NON_SLEEP_STAGES
     from .hypnogram import read_scoring_table
     setup_logging(None)
     cfg = _load(args)
@@ -153,20 +178,37 @@ def cmd_stages(args) -> int:
     for c in canon:
         counts[c] = counts.get(c, 0) + 1
     epoch_sec = float(cfg.get("hypnogram", "epoch_sec", 30.0))
+    wanted = set(cfg.stages_to_analyze or [])
+    min_epochs = int(cfg.get("hypnogram", "min_clean_epochs", 10))
+
     print(f"\nScoring file : {path}")
     print(f"Rows         : {n}")
     print(f"First 5 times: {list(times[:5])}")
-    print(f"\nStage labels after mapping through hypnogram.stage_aliases:")
+    print("\nStage labels after mapping through hypnogram.stage_aliases:")
+    print(f"   {'stage':<12} {'epochs':>7} {'minutes':>10}   analysed?")
     for k, v in sorted(counts.items(), key=lambda kv: -kv[1]):
-        print(f"   {k:<12} {v:>6} epochs   {v * epoch_sec / 60.0:>8.1f} min")
-    known = set(cfg.stage_aliases.values())
+        if k in NON_SLEEP_STAGES:
+            verdict = "no - not a sleep stage (counted, never fitted)"
+        elif wanted and k not in wanted:
+            verdict = "no - not in hypnogram.stages_to_analyze"
+        elif v < min_epochs:
+            verdict = f"no - fewer than hypnogram.min_clean_epochs ({min_epochs})"
+        else:
+            verdict = "yes"
+        print(f"   {k:<12} {v:>7} {v * epoch_sec / 60.0:>9.1f}   {verdict}")
+
+    known = set(cfg.stage_aliases.values()) | NON_SLEEP_STAGES
     unknown = sorted({c for c in counts if c not in known})
     if unknown:
         print(f"\n!! Unrecognised labels: {unknown}")
-        print("   Add them to hypnogram.stage_aliases in config.yaml so they map onto "
-              "W / N1 / N2 / N3 / R.")
+        print("   They are kept as-is and will NOT be analysed. Add them to "
+              "hypnogram.stage_aliases in config.yaml so they map onto W / N1 / N2 / N3 / R "
+              "(or onto LIGHTS / MOVEMENT / UNSCORED if they are not sleep stages).")
     else:
         print("\nEvery label mapped onto a canonical stage.")
+    total = sum(v for k, v in counts.items() if k not in NON_SLEEP_STAGES
+                and (not wanted or k in wanted))
+    print(f"\nAnalysable: {total} epoch(s) = {total * epoch_sec / 60.0:.1f} minutes.")
     return 0
 
 
@@ -256,6 +298,20 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--set", action="append", metavar="section.key=value",
                    help="Override any config key (repeatable).")
     r.set_defaults(func=cmd_run)
+
+    pf = sub.add_parser("preflight",
+                        help="Check a whole folder before running: pairing, channels, "
+                             "durations, stage labels and time alignment.")
+    pf.add_argument("--input-dir", default=None, help="Folder of .edf files.")
+    pf.add_argument("--output", default=None, help="Output folder (for the default CSV path).")
+    pf.add_argument("--pattern", default=None, help="Glob for the recordings (e.g. '*.edf').")
+    pf.add_argument("--out", default=None, help="Where to write the report CSV.")
+    pf.add_argument("--quick", action="store_true",
+                    help="Only check pairing; don't open the scoring files.")
+    pf.add_argument("--recursive", dest="recursive", action="store_true", default=None)
+    pf.add_argument("--no-recursive", dest="recursive", action="store_false")
+    pf.add_argument("--set", action="append", metavar="section.key=value")
+    pf.set_defaults(func=cmd_preflight)
 
     i = sub.add_parser("inspect", help="Show a recording's channels, length and annotations.")
     i.add_argument("file", help="Path to an .edf file.")

@@ -140,7 +140,17 @@ Treat a low wake or REM exponent with more suspicion than a low N3 one.
 ## 1.8 Sleep-stage scoring: the failure mode to worry about
 
 Stages come from human scoring, delivered as a separate file of clock-timed 30-second
-epochs. Two things can go wrong, and one of them is silent:
+epochs — the ADRC "Epoch Report" export.
+
+**Not every row is a sleep stage.** Those files open with a run of `L` rows (the lights-on
+period while the participant is being set up) and contain occasional `M` rows (movement
+time). Neither is scored sleep or scored wake, and the lights-on period is the noisiest
+stretch of the whole recording. Both are counted and reported — you can see exactly how
+much of a night they account for in `scored_minutes_LIGHTS` — but neither is ever fitted.
+Treating `L` as wake would contaminate the wake exponent with setup artifact, in the
+direction that flattens the slope.
+
+Two things can go wrong, and one of them is silent:
 
 - **Scorer disagreement.** Inter-scorer agreement is high for N2/N3/REM and modest for N1.
   N1 results should be read with that in mind, which is one reason N1 is not in the default
@@ -151,7 +161,13 @@ epochs. Two things can go wrong, and one of them is silent:
   consecutive scored epochs must land one epoch apart, the scoring must cover a sensible
   share of the recording, and the midnight crossing must unwrap monotonically. Failures
   appear in the log, the QC report, `gallery.html`, and the `hypnogram_alignment_ok` column
-  of the master CSV. **Check that column before anything else.**
+  of the master CSV. **Check that column before anything else**, or run
+  `adrc-pipeline preflight` over the whole folder before committing to a run.
+
+- **Pairing the wrong night's scoring to a recording** is the same failure wearing a
+  disguise: the numbers come out entirely plausible. A scoring file whose name begins with
+  a different recording's stem is therefore rejected structurally, and genuine ambiguity is
+  reported rather than resolved by sort order.
 
 ## 1.9 Statistics
 
