@@ -1,0 +1,403 @@
+# =============================================================================
+# ADRC Sleep Aperiodic Pipeline - ONE config file to rule them all.
+#
+# This is the ONLY place you should ever need to change a setting. Every knob the
+# pipeline has lives here, grouped and commented in plain English. Nothing is
+# hard-coded in the code. Edit this file, save it, re-run - that's the whole loop.
+#
+# The data this is built for: Knight ADRC overnight polysomnography. ONE EEG
+# channel, 8+ hours, .edf format, with a separate sleep-scoring (hypnogram) file
+# giving the sleep stage of every 30-second epoch of the night.
+#
+# You do not need to understand every option. The defaults follow AASM scoring
+# conventions plus the sleep-aperiodic literature and are what you want 95% of
+# the time. The comments tell you what each one does and when you might change it.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# INPUT / OUTPUT  (all paths are RELATIVE to where the repo lives, so it works on
+# any computer with no editing. Absolute paths are also accepted.)
+# -----------------------------------------------------------------------------
+io:
+  # Where your overnight .edf recordings live. Point this at your data folder.
+  # HIPAA NOTE: keep real patient .edf files OUTSIDE the repo (this default folder
+  # is git-ignored so data never gets committed or uploaded).
+  input_dir: "data"
+  # Process sub-folders of input_dir too (e.g. one folder per participant).
+  recursive: true
+  # Which files to treat as recordings. PSG exports are almost always .edf.
+  # Use "*" if some files have no extension; hidden files and obvious non-data
+  # files (.csv/.xlsx/.png/...) are always skipped.
+  file_glob: "*.edf"
+  # Where results/figures/reports are written (also git-ignored).
+  output_dir: "outputs"
+
+# -----------------------------------------------------------------------------
+# METADATA  -  how the pipeline learns each file's participant and night.
+#
+# It first tries to READ these from the filename using the regular-expression
+# patterns below, then, if a manifest.csv is provided, the manifest OVERRIDES /
+# fills in anything. This makes it robust to future naming changes: if someone
+# renames files, you only edit the patterns here (or drop in a manifest) - never
+# the code.
+#
+# The participant id is ALSO the join key to the ADRC biomarker/cognition table
+# (see stats.participants_csv), so getting it right matters.
+# -----------------------------------------------------------------------------
+metadata:
+  # Regex patterns applied (case-insensitive) to the file NAME. Each must contain
+  # one capturing group () = the value to extract. Set to null to skip a field.
+  #   participant: e.g. SP001, sub-012, ADRC17  ->  the person
+  #   night:       e.g. N1, night2, visit3      ->  which overnight study
+  patterns:
+    participant: '([A-Za-z]{2,6}[0-9]{2,6})'   # captures SP001 / ADRC0123 style ids
+    night: '[_-]N(?:IGHT)?[ _-]?([0-9]+)'      # captures 1 from SP001_N1
+  # Cosmetic normalisation of the captured participant id.
+  participant_upper: true          # SP001 / sp001 -> "SP001" (stable join key)
+  participant_prefix: ""           # optional prefix to prepend, e.g. "ADRC"
+  participant_zero_pad: 0          # 0 = leave the id exactly as captured
+  # If no night is found in the filename, call it this.
+  default_night: "1"
+  # Optional manifest CSV that overrides filename parsing. Leave null to disable.
+  # Columns (any subset): file, participant, night, hypnogram.
+  # `file` matches by file name or stem; `hypnogram` lets you point each recording
+  # at its scoring file explicitly when the names don't line up.
+  # See config/manifest_example.csv.
+  manifest: null
+
+# -----------------------------------------------------------------------------
+# EDF LOADING
+# -----------------------------------------------------------------------------
+edf:
+  # Which EEG channel to analyse.
+  #   null   = auto-pick (see channel_preference below). This is what you want for
+  #            single-channel ADRC files - you don't need to know the channel name.
+  #   "C3"   = force this exact channel (case-insensitive).
+  channel: null
+  # When auto-picking and the file has SEVERAL channels, prefer these names in
+  # order. The first one present wins; if none match, the first EEG-typed channel
+  # is used. (ADRC single-channel files skip all of this - the one channel is used.)
+  channel_preference: ["C3", "C4", "C3-A2", "C4-A1", "F3", "F4", "O1", "O2", "EEG", "FZ", "CZ", "PZ"]
+  # PSG headboxes record many non-EEG signals (Pulse, Snore, Position, Flow, SpO2...)
+  # that EDF headers often leave untyped, so MNE calls them "EEG". Any channel whose
+  # name contains one of these words is re-typed to misc/ecg/eog/emg and excluded.
+  # Add to this list if your montage has other non-brain sensors.
+  non_eeg_keywords: ["ECG", "EKG", "EOG", "EMG", "CHIN", "LEG", "SNORE", "FLOW", "THOR",
+                     "ABDO", "SPO2", "SAO2", "PULSE", "POS", "POSITION", "LIGHT", "PLETH",
+                     "PRES", "CPAP", "THERM", "CANNULA", "SUM", "RATE", "STAT", "MARKER"]
+  # Some EDF exports store EEG in the wrong scale. null = trust the EDF header
+  # (MNE converts to Volts for you, which is correct for essentially all PSG files).
+  # Set to a number to multiply the loaded signal by, e.g. 1e-3, only if the
+  # amplitudes in the QC report are obviously off by a factor of 1000.
+  unit_rescale: null
+
+# -----------------------------------------------------------------------------
+# HYPNOGRAM  -  the sleep-stage scoring that makes this a SLEEP pipeline.
+#
+# Sleep stages can come from two places:
+#   1. annotations embedded in the .edf itself, or
+#   2. a separate scoring file (the usual ADRC case): one row per scored 30-s
+#      epoch with the stage label and the CLOCK TIME of that epoch.
+#
+# Rows are aligned to the EEG using the recording's start clock time from the EDF
+# header, so scoring that starts after lights-out - or crosses midnight - lands in
+# the right place.
+# -----------------------------------------------------------------------------
+hypnogram:
+  # Where to get stages from:
+  #   "auto"     = use embedded EDF annotations if they contain real stage labels,
+  #                otherwise look for a sidecar scoring file (recommended).
+  #   "sidecar"  = always use the scoring file; error if it can't be found.
+  #   "embedded" = always use the EDF's own annotations.
+  #   "none"     = ignore stages entirely and analyse the whole night in
+  #                fixed-length windows (a pipeline smoke-test, not real science).
+  source: "auto"
+  # How to FIND the sidecar file for a recording. Each pattern may use
+  # {stem} (the .edf filename without extension) and {participant}. They are tried
+  # in order, first in the recording's own folder, then in each search_dir.
+  file_patterns:
+    - "{stem}.xlsx"
+    - "{stem}.csv"
+    - "{stem}_excel.xlsx"
+    - "{stem}_stages.xlsx"
+    - "{stem}_hypnogram.csv"
+    - "{participant}*.xlsx"
+    - "{participant}*.csv"
+  # Extra folders to search for scoring files (e.g. if scoring lives elsewhere).
+  # Relative paths resolve against the repo root. [] = only look next to the .edf.
+  search_dirs: []
+  # Length of one scored epoch in the scoring file, in seconds (AASM: 30).
+  epoch_sec: 30.0
+  # Which COLUMN holds what, as 0-based indices, matching the ADRC export:
+  #   0 = epoch number (ignored), 1 = stage label, 2 = clock time "HH:MM:SS".
+  # Set has_header to true if row 1 of your file is column names, false if it is
+  # already data, or "auto" to detect it.
+  columns:
+    stage: 1
+    time: 2
+    epoch_number: 0
+  has_header: "auto"
+  # Map every label your scorer might write onto ONE canonical stage name.
+  # Canonical set: W (wake), N1, N2, N3 (slow-wave), R (REM). Matching is
+  # case-insensitive and ignores spaces. Anything not listed here is kept as-is
+  # (uppercased) so you will SEE unexpected labels rather than silently lose them.
+  stage_aliases:
+    w: "W"
+    wake: "W"
+    "0": "W"
+    n1: "N1"
+    s1: "N1"
+    "1": "N1"
+    n2: "N2"
+    s2: "N2"
+    "2": "N2"
+    n3: "N3"
+    s3: "N3"
+    s4: "N3"
+    sws: "N3"
+    "3": "N3"
+    "4": "N3"
+    r: "R"
+    rem: "R"
+    "5": "R"
+    unscored: "UNSCORED"
+    "?": "UNSCORED"
+    movement: "MOVEMENT"
+    m: "MOVEMENT"
+  # Stages to actually analyse. null = every stage found in the scoring file.
+  # UNSCORED / MOVEMENT are always dropped.
+  stages_to_analyze: ["W", "N1", "N2", "N3", "R"]
+  # Don't bother fitting a stage with fewer than this many CLEAN epochs - the fit
+  # would be too noisy to interpret. (10 x 30 s = 5 minutes.)
+  min_clean_epochs: 10
+  # Warn if the median gap between scored rows isn't epoch_sec (a sign the time
+  # column or epoch_sec is wrong, which would misalign the whole night).
+  alignment_tolerance_sec: 1.0
+
+# -----------------------------------------------------------------------------
+# CROPPING  -  trim the ends of the recording. null = use the whole night.
+# Overnight PSG usually needs no cropping (lights-out/lights-on are handled by the
+# scoring, since pre-sleep time is just scored as W).
+# -----------------------------------------------------------------------------
+crop:
+  start_sec: null
+  stop_sec: null
+  expected_duration_min: null      # only used to print a warning if far off
+
+# -----------------------------------------------------------------------------
+# FILTERING  (AASM: 0.3 Hz low-frequency filter for EEG; notch mains hum)
+# -----------------------------------------------------------------------------
+filter:
+  # 0.3 Hz removes sweat/drift without eating into the 1 Hz bottom of the fit band.
+  # Do NOT set this to 1.0 while fitting from 1 Hz - the filter roll-off would bend
+  # the very part of the spectrum the exponent is measured on.
+  high_pass_hz: 0.3
+  notch_freq_hz: 60.0             # 60 US / 50 Europe / null to skip (harmonics auto-added)
+  # Optional anti-alias / EMG guard. null = none (the FOOOF upper bound already
+  # keeps the fit out of the worst EMG band).
+  low_pass_hz: null
+
+# -----------------------------------------------------------------------------
+# EPOCHING  -  one analysis window per scored sleep epoch.
+# Keeping epoch_length_sec equal to hypnogram.epoch_sec means every analysis
+# window has exactly one stage label - no mixed-stage windows.
+# -----------------------------------------------------------------------------
+epoch:
+  length_sec: 30.0
+  overlap_sec: 0.0
+
+# -----------------------------------------------------------------------------
+# ARTIFACT REJECTION  -  the heart of getting a clean exponent out of a PSG night.
+#
+# NOTE what is NOT here, and why: with ONE channel there is no ICA (nothing to
+# separate sources with), no bad-channel detection, no interpolation, and no
+# re-referencing. Everything therefore rests on TIME-domain cleaning, which is why
+# this pipeline adds the raw-level annotation layer below that the 7-channel Xon
+# pipeline does not need.
+# -----------------------------------------------------------------------------
+artifacts:
+  # Epoch-level amplitude / flat / gradient tests.
+  # 200 uV (not the Xon pipeline's 100) because sleep slow waves are legitimately
+  # large: a healthy N3 epoch routinely swings 150+ uV peak-to-peak and must not
+  # be thrown away as an artifact.
+  amplitude_threshold_uv: 200.0
+  gradient_threshold_uv_per_ms: 10.0   # electrode pops / steps; null to disable
+  flat_threshold_uv: 1.0
+  # Adaptive per-recording z-score outlier rejection (null disables each).
+  variance_zscore_threshold: 3.0
+  muscle_zscore_threshold: 3.0
+  muscle_hf_hz: 30.0                   # "muscle" = excess power above this many Hz
+
+  # *** The single most important sleep-specific setting on this page. ***
+  # Compute the variance / muscle z-scores WITHIN EACH STAGE rather than across the
+  # whole night. Sleep stages differ enormously in normal power (N3 has far more
+  # variance than REM), so a whole-night z-score would flag most N3 epochs as
+  # "outliers" purely for being N3, and would let genuinely noisy REM epochs pass.
+  # Leave true unless you have a specific reason not to.
+  zscore_within_stage: true
+
+# -----------------------------------------------------------------------------
+# RAW-LEVEL AUTOMATIC ARTIFACT ANNOTATION  (ON by default)
+#
+# Scans the CONTINUOUS signal in short windows and marks bad spans as BAD_auto_*
+# annotations BEFORE epoching. Any 30-second epoch overlapping a bad span is then
+# dropped by MNE automatically.
+#
+# Why this matters more here than for short awake recordings: a 30-second epoch is
+# a big thing to throw away, and a 1-second electrode pop inside it is enough to
+# tilt the whole PSD. Catching the pop at 2-second resolution rescues the rest of
+# the night instead of nuking whole epochs - and gives you an honest map of where
+# in the night the artifacts were.
+# -----------------------------------------------------------------------------
+raw_annotation:
+  enabled: true
+  window_sec: 2.0
+  step_sec: 1.0                   # overlapping steps localise a burst more tightly
+  # Amplitude / flat tests reuse the epoch thresholds above unless you set these.
+  amplitude_threshold_uv: null    # null = use artifacts.amplitude_threshold_uv
+  flat_threshold_uv: null         # null = use artifacts.flat_threshold_uv
+  # High-frequency (muscle) burst detection on the continuous signal.
+  muscle_zscore_threshold: 3.0    # null to disable the muscle scan
+  muscle_hf_hz: 30.0
+  muscle_max_hz: 50.0             # capped at Nyquist - 1 automatically
+  # Pad each detected bad span by this many seconds on both sides (filter ringing
+  # around a big transient extends past the transient itself).
+  pad_sec: 0.25
+  # If the scan would mark more than this fraction of the night bad, it is almost
+  # certainly mis-calibrated (wrong units, wrong channel) - so it is disabled for
+  # that recording and reported, rather than silently deleting the whole study.
+  max_bad_fraction: 0.5
+
+# -----------------------------------------------------------------------------
+# SPECTRUM & FOOOF / specparam  (aperiodic exponent = the E/I marker)
+# -----------------------------------------------------------------------------
+fooof:
+  # 1-40 Hz: the range used across the aperiodic literature and by our Xon
+  # pipeline, so exponents are directly comparable between the two studies.
+  # It does include slow-wave, spindle and alpha activity, which FOOOF models as
+  # periodic peaks - that is the intended behaviour, and why max_n_peaks is
+  # generous below.
+  freq_range: [1, 40]
+  # Optional SECOND fit over a different band, computed every run and reported
+  # alongside the first as a built-in sensitivity check. Set to null to skip.
+  # [15, 50] reproduces the earlier ADRC prototype's band, so you can see directly
+  # whether changing the band changes any conclusion.
+  secondary_freq_range: [15, 50]
+  # "fixed" = straight line in log-log. "knee" = allow a bend, which is the more
+  # defensible choice over wide ranges; a knee-mode run is a sensible robustness
+  # check on sleep data where slow-wave power is high.
+  aperiodic_mode: "fixed"
+  peak_width_limits: [1.0, 12.0]
+  max_n_peaks: 6
+  min_peak_height: 0.0
+  peak_threshold: 2.0
+  # Welch window length in seconds for the PSD (capped at the epoch length).
+  welch_window_sec: 4.0
+  # Flag any fit below this r^2 in the QC report and the master CSV.
+  min_r_squared: 0.90
+
+# -----------------------------------------------------------------------------
+# WITHIN-NIGHT ANALYSES  -  what makes an 8-hour recording worth having.
+# -----------------------------------------------------------------------------
+analysis:
+  # 1. Fit EVERY stage in hypnogram.stages_to_analyze, not just one. This is the
+  #    headline analysis: the exponent's stage profile within each person.
+  all_stages: true
+
+  # 2. NIGHT SWEEP - tile each stage's clean epochs into consecutive blocks and fit
+  #    each block, so you can watch the exponent drift from early to late sleep.
+  #    Blocks are measured in ACCUMULATED time in that stage, not wall-clock, and
+  #    each block is placed on the x-axis at its real mean time of night.
+  night_sweep: true
+  sweep_block_min: 15.0           # minutes of a stage per block
+  sweep_min_blocks: 2             # skip the sweep for a stage with fewer full blocks
+  # Also summarise the night in thirds (early / middle / late) - a coarser, better
+  # powered version of the same question that survives small stage yields.
+  thirds_of_night: true
+
+  # 3. DOSE TEST - "how much sleep do we actually need?". Fit the exponent using
+  #    increasing amounts of a stage and see when the answer stops changing.
+  dose_test: true
+  dose_minutes: [5, 10, 15, 30, 60]
+  # WHICH clean epochs make up a block of a given size:
+  #   "first"  = the earliest ones (what a short early-night recording would give;
+  #              confounds amount-of-data with time-of-night).
+  #   "spread" = evenly spaced across the whole night, so every cycle contributes -
+  #              this isolates amount-of-data from time-of-night.
+  #   "both"   = run both and plot them together. If "spread" matches the full-night
+  #              value but "first" does not, the difference was WHEN the sleep came
+  #              from, not HOW MUCH of it there was. Worth the extra runtime.
+  dose_sampling: "both"
+
+  # 4. DOSE / RELIABILITY CURVE - the rigorous version of the dose test. Refit at
+  #    every step of accumulated clean data using all / odd / even epochs, which
+  #    gives split-half reliability and per-recording settling points.
+  reliability_analysis: true
+  reliability_step_min: 2.0       # evaluate the estimate every this many clean minutes
+  reliability_max_points: 25      # cap so an 8-hour night doesn't produce 200 fits
+  # How close (in exponent units) the running estimate must get - and stay - to
+  # count as "settled". This is a JUDGMENT CALL and the answer depends on it, so
+  # the cohort report also prints a sensitivity table across several tolerances.
+  stabilization_tolerance: 0.02
+  # Which stage the dose / reliability analyses use (they are expensive; running
+  # them for all five stages rarely adds anything). Must be in stages_to_analyze.
+  dose_stage: "N2"
+
+# -----------------------------------------------------------------------------
+# PERFORMANCE  -  overnight files are large; be deliberate about memory.
+# -----------------------------------------------------------------------------
+performance:
+  # "auto" picks a safe number of parallel workers for your computer. Set an integer
+  # (e.g. 2) to force a specific number, or 1 to process one night at a time
+  # (slowest, lowest memory). An 8-hour EDF can be >1 GB in memory once preloaded,
+  # so max_workers is deliberately lower here than in the Xon pipeline.
+  n_jobs: "auto"
+  max_workers: 3
+  # Downsample the recording to this rate after filtering (null = keep as recorded).
+  # PSG is often recorded at 200-512 Hz; nothing above 100 Hz is used by a 1-40 Hz
+  # fit, so resampling to 128 Hz cuts memory and time roughly in half with no
+  # effect on the exponent. The notch is applied BEFORE resampling.
+  resample_hz: 128.0
+
+# -----------------------------------------------------------------------------
+# COHORT STATISTICS  (run across all nights after the batch, for publication)
+# -----------------------------------------------------------------------------
+stats:
+  enabled: true
+  # The stage all single-number summaries default to.
+  primary_stage: "N2"
+  # Display order for stage figures and tables.
+  stage_order: ["W", "N1", "N2", "N3", "R"]
+  # Stages entered into the omnibus across-stage comparison. Keep this to stages
+  # most participants actually have enough of; W and N1 are often too sparse.
+  compare_stages: ["N2", "N3", "R"]
+  # Exclude a (recording, stage) cell with less than this many minutes of CLEAN
+  # data from the cohort statistics. Recommended to pre-register.
+  min_clean_minutes: 5.0
+
+  # ---------------------------------------------------------------------------
+  # BIOMARKER / COGNITION LINKAGE  -  where this study is actually headed.
+  #
+  # Point participants_csv at a table with one row per participant and whatever
+  # ADRC variables you have: amyloid PET centiloid, CSF ptau, MMSE, CDR, MoCA,
+  # diagnosis, APOE, age, sex... It is joined to the exponent on the participant
+  # id parsed from the filename.
+  #
+  # Anything numeric becomes a correlation (exponent vs biomarker, per stage);
+  # anything categorical becomes a group comparison. Leave the two column lists
+  # null to auto-detect, or name them explicitly to control exactly what is tested
+  # (which you should do before you report p-values - see docs 1.8).
+  # ---------------------------------------------------------------------------
+  participants_csv: null
+  participant_id_column: "participant"
+  biomarker_columns: null       # e.g. ["centiloid", "ptau181", "mmse", "age"]
+  group_columns: null           # e.g. ["diagnosis", "amyloid_status", "sex", "apoe4"]
+  # Multiple-comparison correction across the biomarker tests: "holm", "fdr", or null.
+  multiple_comparison_correction: "holm"
+
+  # Reliability targets for the "how much sleep is enough" analysis:
+  #   split_half >= 0.90 (internal consistency), test-retest ICC >= 0.75 (good).
+  reliability_split_half_target: 0.90
+  reliability_icc_target: 0.75
+  # Only trust (and plot) a duration where at least this many recordings contribute.
+  reliability_min_n: 5

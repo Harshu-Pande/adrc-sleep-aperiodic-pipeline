@@ -1,0 +1,8 @@
+# Optional participant table: one row per participant, joined to the exponent on
+# the participant id parsed from the .edf filename. Put whatever ADRC variables
+# you have here - numeric columns become correlations, text columns become group
+# comparisons. Set stats.participants_csv in config.yaml to this file's path.
+participant,age,sex,diagnosis,cdr,mmse,amyloid_status,centiloid,ptau181,apoe4
+SP001,72,F,CN,0,29,negative,8.1,1.42,0
+SP002,78,M,MCI,0.5,25,positive,74.6,3.11,1
+SP003,69,F,CN,0,30,negative,4.3,1.05,0

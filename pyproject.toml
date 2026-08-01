@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adrc-sleep-aperiodic-pipeline"
+version = "1.0.0"
+description = "Portable, reproducible pipeline that turns Knight ADRC overnight single-channel .edf sleep EEG into the aperiodic (1/f) exponent per sleep stage, with artifact rejection, QC, publication figures, cohort statistics, and biomarker linkage."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Harshu Pande" }]
+keywords = ["EEG", "sleep", "polysomnography", "aperiodic", "FOOOF", "specparam",
+            "Alzheimer", "ADRC", "hypnogram", "1/f"]
+
+# Pinned lower bounds that are known to work together. `pip install .` pulls these.
+dependencies = [
+    "mne>=1.5,<2.0",
+    "fooof>=1.1",
+    "numpy>=1.23",
+    "pandas>=1.5",
+    "scipy>=1.9",
+    "matplotlib>=3.6",
+    "pyyaml>=6.0",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+gui = ["tkinterdnd2>=0.3"]     # optional drag-and-drop for the native desktop GUI
+web = ["streamlit>=1.28"]      # optional Streamlit web GUI (adrc-pipeline webgui)
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+# After `pip install .` this command is available anywhere on the machine.
+adrc-pipeline = "adrc_aperiodic.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+adrc_aperiodic = ["py.typed"]

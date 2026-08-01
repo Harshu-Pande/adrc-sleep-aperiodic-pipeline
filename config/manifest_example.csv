@@ -1,0 +1,8 @@
+# Optional manifest: overrides what the pipeline parses from filenames, and lets
+# you point each recording at its scoring file explicitly when the names don't
+# line up. Any column may be omitted. `file` matches by file name or by stem.
+# Set metadata.manifest in config.yaml to this file's path to enable it.
+file,participant,night,hypnogram
+SP001_N1.edf,SP001,1,SP001_excel.xlsx
+SP001_N2.edf,SP001,2,SP001_night2_scoring.xlsx
+oddly_named_export,SP002,1,/absolute/path/to/SP002_scoring.csv

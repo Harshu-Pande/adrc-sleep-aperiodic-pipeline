@@ -1,0 +1,346 @@
+"""Generate a synthetic ADRC-style sleep cohort - overnight .edf files plus matching
+sleep-scoring spreadsheets - with a KNOWN aperiodic exponent per sleep stage.
+
+Why this exists:
+
+* it lets anyone try the pipeline end-to-end **without touching patient data**;
+* the tests use it to assert that the pipeline recovers the exponent it was given,
+  which is the safety net for any change to the spectral code;
+* it produces a scoring file in the same awkward shape as the real ADRC export
+  (three unlabelled columns, clock times, a night that crosses midnight), so the
+  hypnogram alignment code is exercised for real.
+
+Run it directly to write a demo cohort:
+
+    python examples/generate_synthetic_data.py            # -> ./data
+    python examples/generate_synthetic_data.py --out /tmp/demo --participants 4
+"""
+from __future__ import annotations
+
+import argparse
+import struct
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+
+# Ground-truth exponents per stage. The ordering (N3 steepest, wake flattest) is the
+# direction reported in the sleep-aperiodic literature; the exact values are made up.
+STAGE_EXPONENTS: Dict[str, float] = {"W": 0.9, "N1": 1.1, "N2": 1.4, "N3": 1.8, "R": 1.2}
+# Rough per-stage amplitude in uV (N3 slow waves are big, REM is not).
+STAGE_AMPLITUDE_UV: Dict[str, float] = {"W": 25.0, "N1": 30.0, "N2": 45.0, "N3": 70.0, "R": 28.0}
+# Oscillatory peaks FOOOF should find as PEAKS rather than absorb into the slope.
+# Peaks are kept a little above the bottom of the fit band: FOOOF cannot separate a
+# peak sitting exactly on the edge of its fit range from the aperiodic component, which
+# would make the "known" exponent unrecoverable by construction rather than by any fault
+# of the pipeline.
+STAGE_PEAKS: Dict[str, List[Tuple[float, float]]] = {
+    "W": [(10.0, 1.0)],                       # posterior alpha
+    "N1": [(7.0, 0.4)],                       # theta
+    "N2": [(13.5, 1.2), (2.5, 0.6)],          # spindles + slow waves
+    "N3": [(2.0, 1.4)],                       # slow-wave activity
+    "R": [(6.5, 0.6)],                        # sawtooth-ish theta
+}
+DEFAULT_CHANNEL = "C3-A2"
+
+
+# ---------------------------------------------------------------------------
+# signal generation
+# ---------------------------------------------------------------------------
+def pink_noise(n: int, sfreq: float, exponent: float, rng: np.random.Generator) -> np.ndarray:
+    """A zero-mean signal whose power spectrum follows 1/f**exponent."""
+    freqs = np.fft.rfftfreq(n, d=1.0 / sfreq)
+    spectrum = (rng.standard_normal(len(freqs)) + 1j * rng.standard_normal(len(freqs)))
+    scale = np.ones_like(freqs)
+    nz = freqs > 0
+    # power ~ f^-exponent  =>  amplitude ~ f^-(exponent/2)
+    scale[nz] = freqs[nz] ** (-exponent / 2.0)
+    scale[~nz] = 0.0
+    x = np.fft.irfft(spectrum * scale, n=n)
+    sd = float(np.std(x))
+    return x / sd if sd > 0 else x
+
+
+def add_peak(x: np.ndarray, sfreq: float, freq: float, amplitude: float,
+             rng: np.random.Generator) -> np.ndarray:
+    """Add a narrowband oscillation with a wandering phase (so it is a peak, not a line)."""
+    n = len(x)
+    t = np.arange(n) / sfreq
+    phase = np.cumsum(rng.standard_normal(n)) * 0.02
+    envelope = 0.6 + 0.4 * np.abs(np.sin(2 * np.pi * t / 12.0))
+    return x + amplitude * envelope * np.sin(2 * np.pi * freq * t + phase)
+
+
+def make_stage_series(n: int, sfreq: float, stage: str, rng: np.random.Generator) -> np.ndarray:
+    """A full-length signal with the spectral character of one sleep stage, in uV."""
+    x = pink_noise(n, sfreq, STAGE_EXPONENTS.get(stage, 1.2), rng)
+    for freq, amp in STAGE_PEAKS.get(stage, []):
+        x = add_peak(x, sfreq, freq, amp, rng)
+    x = x - float(np.mean(x))
+    sd = float(np.std(x))
+    if sd > 0:
+        x = x / sd
+    return x * STAGE_AMPLITUDE_UV.get(stage, 35.0)
+
+
+# ---------------------------------------------------------------------------
+# sleep architecture
+# ---------------------------------------------------------------------------
+def make_hypnogram(n_epochs: int, rng: np.random.Generator,
+                   epoch_sec: float = 30.0) -> List[str]:
+    """A plausible night: sleep-onset wake, then ~90-minute cycles with N3 loaded
+    early and REM loaded late (which is what makes the across-night analyses
+    meaningful on synthetic data)."""
+    stages: List[str] = []
+    # 10 minutes of wake before sleep onset
+    stages += ["W"] * int(round(10 * 60 / epoch_sec))
+    cycle_epochs = int(round(90 * 60 / epoch_sec))
+    cycle = 0
+    while len(stages) < n_epochs:
+        frac_late = min(1.0, cycle / 4.0)
+        n3_share = max(0.05, 0.32 * (1.0 - frac_late))
+        rem_share = 0.08 + 0.22 * frac_late
+        n1_share = 0.06
+        w_share = 0.03
+        n2_share = max(0.1, 1.0 - n3_share - rem_share - n1_share - w_share)
+        plan = (["N1"] * int(cycle_epochs * n1_share)
+                + ["N2"] * int(cycle_epochs * n2_share * 0.6)
+                + ["N3"] * int(cycle_epochs * n3_share)
+                + ["N2"] * int(cycle_epochs * n2_share * 0.4)
+                + ["R"] * int(cycle_epochs * rem_share)
+                + ["W"] * int(cycle_epochs * w_share))
+        # a few random brief awakenings
+        for _ in range(rng.integers(0, 3)):
+            if plan:
+                plan[int(rng.integers(0, len(plan)))] = "W"
+        stages += plan
+        cycle += 1
+    return stages[:n_epochs]
+
+
+def assemble_night(stages: Sequence[str], sfreq: float, epoch_sec: float,
+                   rng: np.random.Generator) -> np.ndarray:
+    """Build the continuous signal from the stage sequence.
+
+    Each stage gets its own full-length series; the night is a weighted blend of them
+    with a one-second cross-fade at every transition, so there is no step
+    discontinuity at stage boundaries that the gradient test would (correctly) flag as
+    an artifact.
+    """
+    n_epochs = len(stages)
+    ep = int(round(epoch_sec * sfreq))
+    n = n_epochs * ep
+    unique = sorted(set(stages))
+    series = {s: make_stage_series(n, sfreq, s, rng) for s in unique}
+
+    weights = np.zeros((len(unique), n), dtype=float)
+    index = {s: i for i, s in enumerate(unique)}
+    for e, stage in enumerate(stages):
+        weights[index[stage], e * ep:(e + 1) * ep] = 1.0
+    ramp = max(2, int(round(1.0 * sfreq)))
+    kernel = np.ones(ramp) / ramp
+    for i in range(weights.shape[0]):
+        weights[i] = np.convolve(weights[i], kernel, mode="same")
+    total = weights.sum(axis=0)
+    total[total == 0] = 1.0
+    weights /= total
+
+    out = np.zeros(n, dtype=float)
+    for s, i in index.items():
+        out += weights[i] * series[s]
+    return out
+
+
+def inject_artifacts(x: np.ndarray, sfreq: float, stages: Sequence[str], epoch_sec: float,
+                     rng: np.random.Generator, n_transients: int = 25,
+                     flat_seconds: float = 20.0) -> np.ndarray:
+    """Add the artifacts a real overnight recording has, so the QC layers have work
+    to do: brief high-amplitude transients (movement / electrode pops), a stretch of
+    flat signal (a lead came off), and muscle bursts during wake."""
+    x = x.copy()
+    n = len(x)
+    ep = int(round(epoch_sec * sfreq))
+
+    for _ in range(n_transients):
+        start = int(rng.integers(0, max(1, n - int(sfreq))))
+        width = int(rng.integers(int(0.05 * sfreq), int(0.6 * sfreq)))
+        amp = float(rng.uniform(400, 900)) * float(np.sign(rng.standard_normal()))
+        window = np.hanning(width)
+        x[start:start + width] += amp * window[:len(x[start:start + width])]
+
+    if flat_seconds > 0:
+        start = int(rng.integers(int(0.3 * n), int(0.7 * n)))
+        x[start:start + int(flat_seconds * sfreq)] = 0.0
+
+    wake_epochs = [i for i, s in enumerate(stages) if s == "W"]
+    rng.shuffle(wake_epochs)
+    for e in wake_epochs[:max(1, len(wake_epochs) // 4)]:
+        seg = slice(e * ep, (e + 1) * ep)
+        emg = pink_noise(ep, sfreq, 0.1, rng) * 22.0     # broadband, high-frequency heavy
+        x[seg] = x[seg] + emg[:len(x[seg])]
+    return x
+
+
+# ---------------------------------------------------------------------------
+# minimal EDF writer (no extra dependency)
+# ---------------------------------------------------------------------------
+def write_edf(path: Path, signal_uv: np.ndarray, sfreq: float, channel: str,
+              start: datetime, patient_id: str = "X X X X",
+              recording_id: str = "Startdate X X X X") -> None:
+    """Write a single-channel EDF. Enough of the spec for MNE to read it back exactly.
+
+    Kept deliberately small and dependency-free: the alternative (mne.export.export_raw)
+    needs EDFlib, which would make the demo data harder to produce than the analysis.
+    """
+    path = Path(path)
+    sfreq_i = int(round(sfreq))
+    if abs(sfreq - sfreq_i) > 1e-9:
+        raise ValueError("write_edf needs an integer sampling rate.")
+    n_records = int(len(signal_uv) // sfreq_i)
+    if n_records < 1:
+        raise ValueError("Signal is shorter than one 1-second data record.")
+    data = np.asarray(signal_uv[:n_records * sfreq_i], dtype=float)
+
+    phys_min, phys_max = -3276.8, 3276.7          # uV, giving 0.1 uV per digital step
+    dig_min, dig_max = -32768, 32767
+    clipped = np.clip(data, phys_min, phys_max)
+    scale = (dig_max - dig_min) / (phys_max - phys_min)
+    digital = np.round((clipped - phys_min) * scale + dig_min).astype(np.int16)
+
+    def fixed(text: str, width: int) -> bytes:
+        return f"{text:<{width}}"[:width].encode("ascii", errors="replace")
+
+    header = b""
+    header += fixed("0", 8)                                   # version
+    header += fixed(patient_id, 80)
+    header += fixed(recording_id, 80)
+    header += fixed(start.strftime("%d.%m.%y"), 8)
+    header += fixed(start.strftime("%H.%M.%S"), 8)
+    header += fixed(str(256 * 2), 8)                          # header bytes (1 signal)
+    header += fixed("", 44)                                   # reserved
+    header += fixed(str(n_records), 8)
+    header += fixed("1", 8)                                   # record duration (s)
+    header += fixed("1", 4)                                   # number of signals
+
+    header += fixed(channel, 16)                              # label
+    header += fixed("AgAgCl electrode", 80)                   # transducer
+    header += fixed("uV", 8)                                  # physical dimension
+    header += fixed(f"{phys_min:g}", 8)
+    header += fixed(f"{phys_max:g}", 8)
+    header += fixed(str(dig_min), 8)
+    header += fixed(str(dig_max), 8)
+    header += fixed("HP:0.1Hz LP:100Hz", 80)                  # prefiltering
+    header += fixed(str(sfreq_i), 8)                          # samples per record
+    header += fixed("", 32)                                   # reserved
+
+    with open(path, "wb") as fh:
+        fh.write(header)
+        fh.write(struct.pack(f"<{len(digital)}h", *digital.tolist()))
+
+
+def write_hypnogram(path: Path, stages: Sequence[str], start: datetime,
+                    epoch_sec: float = 30.0, label_style: str = "aasm") -> None:
+    """Write a scoring file in the ADRC export shape: three UNLABELLED columns of
+    epoch number, stage label and clock time. Crosses midnight like a real night."""
+    aliases = {"aasm": {"W": "W", "N1": "N1", "N2": "N2", "N3": "N3", "R": "R"},
+               "verbose": {"W": "Wake", "N1": "Stage1", "N2": "Stage2",
+                           "N3": "Stage3", "R": "REM"},
+               "numeric": {"W": "0", "N1": "1", "N2": "2", "N3": "3", "R": "5"}}[label_style]
+    rows = []
+    for i, stage in enumerate(stages):
+        t = start + timedelta(seconds=i * epoch_sec)
+        rows.append([i + 1, aliases.get(stage, stage), t.strftime("%H:%M:%S")])
+    df = pd.DataFrame(rows)
+    path = Path(path)
+    if path.suffix.lower() in {".xlsx", ".xls"}:
+        df.to_excel(path, header=False, index=False)
+    else:
+        df.to_csv(path, header=False, index=False)
+
+
+# ---------------------------------------------------------------------------
+# cohort
+# ---------------------------------------------------------------------------
+def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7.0,
+                   sfreq: float = 128.0, epoch_sec: float = 30.0, seed: int = 0,
+                   scoring_suffix: str = ".xlsx", label_style: str = "aasm",
+                   channel: str = DEFAULT_CHANNEL,
+                   start_clock: str = "22:15:00") -> Tuple[Path, Path, List[str]]:
+    """Write one night's .edf plus its scoring file. Returns (edf, scoring, stages)."""
+    rng = np.random.default_rng(seed)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    n_epochs = int(round(hours * 3600 / epoch_sec))
+    stages = make_hypnogram(n_epochs, rng, epoch_sec)
+    signal = assemble_night(stages, sfreq, epoch_sec, rng)
+    signal = inject_artifacts(signal, sfreq, stages, epoch_sec, rng)
+
+    hh, mm, ss = (int(v) for v in start_clock.split(":"))
+    start = datetime(2026, 3, 14, hh, mm, ss)
+
+    stem = f"{participant}_N{night}"
+    edf_path = out_dir / f"{stem}.edf"
+    scoring_path = out_dir / f"{stem}{scoring_suffix}"
+    write_edf(edf_path, signal, sfreq, channel, start,
+              patient_id=f"{participant} X X X")
+    write_hypnogram(scoring_path, stages, start, epoch_sec, label_style)
+    return edf_path, scoring_path, stages
+
+
+def generate_cohort(out_dir: str | Path, n_participants: int = 3, nights: int = 1,
+                    hours: float = 7.0, sfreq: float = 128.0, seed: int = 0,
+                    scoring_suffix: str = ".xlsx",
+                    write_participants_csv: bool = True) -> Path:
+    """Write a small demo cohort plus a participant biomarker table to join to it."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    rows = []
+    for p in range(1, n_participants + 1):
+        participant = f"SP{p:03d}"
+        for n in range(1, nights + 1):
+            make_recording(out_dir, participant, n, hours=hours, sfreq=sfreq,
+                           seed=seed * 1000 + p * 10 + n, scoring_suffix=scoring_suffix)
+        age = int(rng.integers(62, 86))
+        amyloid = "positive" if rng.random() < 0.4 else "negative"
+        rows.append(dict(participant=participant, age=age,
+                         sex=("F" if rng.random() < 0.55 else "M"),
+                         diagnosis=("MCI" if amyloid == "positive" and rng.random() < 0.6
+                                    else "CN"),
+                         amyloid_status=amyloid,
+                         centiloid=round(float(rng.uniform(60, 110) if amyloid == "positive"
+                                               else rng.uniform(-5, 20)), 1),
+                         ptau181=round(float(rng.uniform(1.0, 4.0)), 2),
+                         mmse=int(rng.integers(22, 31)),
+                         apoe4=int(rng.integers(0, 2))))
+    if write_participants_csv:
+        pd.DataFrame(rows).to_csv(out_dir / "participants.csv", index=False)
+    return out_dir
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out", default="data", help="Folder to write the demo cohort into.")
+    ap.add_argument("--participants", type=int, default=3)
+    ap.add_argument("--nights", type=int, default=1)
+    ap.add_argument("--hours", type=float, default=7.0)
+    ap.add_argument("--sfreq", type=float, default=128.0)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--scoring", default=".xlsx", choices=[".xlsx", ".csv"])
+    args = ap.parse_args()
+
+    out = generate_cohort(args.out, args.participants, args.nights, args.hours,
+                          args.sfreq, args.seed, args.scoring)
+    print(f"Wrote a demo cohort to {out.resolve()}")
+    print("Ground-truth exponents per stage:")
+    for stage, exp in STAGE_EXPONENTS.items():
+        print(f"  {stage:<4} {exp}")
+    print("\nNow run:  ./scripts/run.sh run --input-dir "
+          f"{out} --output outputs --set stats.participants_csv={out}/participants.csv")
+
+
+if __name__ == "__main__":
+    main()

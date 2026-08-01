@@ -1,0 +1,16 @@
+# Conda alternative to requirements.txt:  conda env create -f scripts/environment.yml
+name: adrc-sleep-aperiodic
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.9
+  - numpy>=1.23
+  - pandas>=1.5
+  - scipy>=1.9
+  - matplotlib>=3.6
+  - pyyaml>=6.0
+  - openpyxl>=3.1
+  - pip
+  - pip:
+      - mne>=1.5,<2.0
+      - fooof>=1.1

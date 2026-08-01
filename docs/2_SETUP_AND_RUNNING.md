@@ -1,0 +1,311 @@
+# 2 — Setup, running & troubleshooting
+
+*Two tracks. **Track A** needs no coding at all. **Track B** is for whoever maintains the
+code. Start with A.*
+
+---
+
+# TRACK A — No coding required
+
+## A1. One-time setup
+
+You need **Python 3.9 or newer**. Check by opening Terminal (Mac) or Command Prompt
+(Windows) and typing `python3 --version` (Mac) / `python --version` (Windows). If it errors,
+install from <https://www.python.org/downloads/> — tick **"Add Python to PATH"** on Windows.
+
+Everything else installs itself on first run.
+
+## A2. Running it
+
+| Your computer | Do this |
+|---|---|
+| **Mac** | Double-click **`Start Here (Mac).command`** |
+| **Windows** | Double-click **`Start Here (Windows).bat`** |
+
+A window opens. The **first run takes a few minutes** (it builds a private Python
+environment inside the project folder). Later runs start in seconds.
+
+Then, in the app:
+
+1. **Choose** the folder holding your overnight `.edf` recordings.
+2. **Choose** where results should go.
+3. *(Optional but this is the point of the study)* choose your **participant CSV** of
+   biomarker / cognition variables.
+4. Adjust settings if needed — all optional, every one has hover help.
+5. Click **Run**.
+
+When it finishes, open **`cohort_report.html`** in the output folder. That is the summary
+document. `gallery.html` shows every night on one page.
+
+> **An 8-hour recording is not a 30-second one.** Expect a few minutes per night. The
+> default of 3 parallel workers is deliberately conservative — a preloaded overnight EDF
+> can occupy over a gigabyte of memory.
+
+## A3. Getting your files ready
+
+The pipeline needs two things per night: the **recording** and its **sleep scoring**.
+
+**Recordings.** Name them so the participant id and night are readable:
+
+```
+SP001_N1.edf   ->  participant SP001, night 1
+SP001_N2.edf   ->  participant SP001, night 2
+ADRC0142_N1.edf ->  participant ADRC0142, night 1
+```
+
+The participant id is not cosmetic — **it is the join key to your biomarker table**. The
+batch log prints every id it derived; check that list once at the start of a run.
+
+**Scoring files.** By default the pipeline looks next to each recording for
+`SP001_N1.xlsx`, `SP001_N1.csv`, `SP001_N1_excel.xlsx`, and a few other patterns. The
+expected shape is the ADRC export: three columns, no header needed —
+
+| | | |
+|---|---|---|
+| 1 | N2 | 22:41:30 |
+| 2 | N2 | 22:42:00 |
+| 3 | N3 | 22:42:30 |
+
+epoch number (ignored) · stage label · **clock time of that epoch's start**.
+
+- Scoring in a **different folder**? Add it to `hypnogram.search_dirs` (or the "Extra
+  folder for scoring files" box in the app).
+- Names that **don't line up** at all? Use a manifest CSV with a `hypnogram` column —
+  see `config/manifest_example.csv`.
+- Different **stage labels** ("Stage2", "Wake", numeric codes)? They are already handled;
+  anything unusual is reported rather than silently dropped, and you add it once to
+  `hypnogram.stage_aliases`.
+
+**Check a scoring file before running the whole cohort:**
+
+```bash
+./scripts/run.sh stages /path/to/SP001_N1.xlsx
+```
+
+That prints exactly what the pipeline would make of it — the stage counts, the minutes per
+stage, and any label it did not recognise.
+
+## A4. The participant / biomarker table
+
+One row per participant, one column per variable, and a `participant` column whose ids
+match the ones parsed from your filenames:
+
+```csv
+participant,age,sex,diagnosis,cdr,mmse,amyloid_status,centiloid,ptau181,apoe4
+SP001,72,F,CN,0,29,negative,8.1,1.42,0
+SP002,78,M,MCI,0.5,25,positive,74.6,3.11,1
+```
+
+Numeric columns become correlations with the exponent; text columns with a handful of
+values become group comparisons. See `config/participants_example.csv`.
+
+> **Name your variables in advance.** Set `stats.biomarker_columns` and
+> `stats.group_columns` to the ones you care about *before* you look at the results. The
+> auto-detection is for exploration; a pre-specified list is what makes the p-values mean
+> something.
+
+## A5. Changing a setting without touching code
+
+Change it in the app, or open **`config/config.yaml`** in any text editor — every option is
+grouped and commented. Save, re-run.
+
+> The app and command-line overrides apply to **that run only**. `config/config.yaml` is
+> the permanent source of defaults.
+
+## A6. Keeping your own changes when the code updates
+
+The launchers auto-update from GitHub. `scripts/update.py` does a hash-based smart merge:
+any file you edited locally is **kept**, and the incoming version is saved next to it as
+`*.update` so you can compare. You will not silently lose edits to `config.yaml`.
+
+To skip updating entirely, set the environment variable `ADRC_NO_UPDATE=1`.
+
+---
+
+# TRACK B — For whoever maintains the code
+
+## B1. Install
+
+```bash
+git clone https://github.com/Harshu-Pande/adrc-sleep-aperiodic-pipeline.git
+cd adrc-sleep-aperiodic-pipeline
+python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Dependencies: `mne`, `fooof`, `numpy`, `pandas`, `scipy`, `matplotlib`, `pyyaml`,
+`openpyxl`. Optional extras: `tkinterdnd2` (drag-and-drop in the GUI), `streamlit` (the
+alternative web GUI).
+
+## B2. Commands
+
+```bash
+# run the whole folder from config
+PYTHONPATH=src python -m adrc_aperiodic.cli run
+
+# point at specific folders
+… run --input-dir /path/to/EDFs --output /path/to/results
+
+# a single night
+… run --input /path/to/SP001_N1.edf
+
+# attach the biomarker table
+… run --participants /path/to/participants.csv
+
+# override any setting for one run (repeatable)
+… run --set fooof.freq_range=[1,45] --set analysis.dose_stage=N3
+
+# look inside a recording before running anything
+… inspect /path/to/SP001_N1.edf
+
+# check what the pipeline makes of a scoring file
+… stages /path/to/SP001_N1.xlsx
+
+# print the fully-resolved config and exit
+… config
+
+# GUIs
+… gui        # native desktop (fast, recommended)
+… webgui     # Streamlit alternative
+
+# regenerate share formats (PDF / standalone HTML / zip) for a finished run
+… export --output /path/to/results
+```
+
+Useful `run` flags: `--pattern '*'`, `--recursive` / `--no-recursive`, `--no-stats`, and
+`--if-exists overwrite|copy|ask`.
+
+## B3. Try it without patient data
+
+```bash
+python examples/generate_synthetic_data.py --out data --participants 3 --nights 2
+PYTHONPATH=src python -m adrc_aperiodic.cli run \
+    --input-dir data --output outputs --participants data/participants.csv
+```
+
+That writes synthetic overnight `.edf` files with a **known aperiodic exponent per sleep
+stage**, matching `.xlsx` scoring files in the real ADRC shape (unlabelled columns, clock
+times, crossing midnight), and a participant biomarker table — then runs the whole thing.
+
+## B4. Tests
+
+```bash
+PYTHONPATH="src:examples" python -m pytest tests/ -q
+```
+
+21 tests, **all on synthetic data — no patient data required or touched**. The important
+one is `test_exponent_recovery_by_stage`, which generates a night whose per-stage exponents
+are known and asserts the pipeline recovers them and preserves the ordering N3 > N2 > W. If
+you change anything in `spectral.py` or the artifact layers, that test is your safety net.
+`test_within_stage_zscores_protect_slow_wave_sleep` guards the sleep-specific z-score
+behaviour, and `test_hypnogram_mismatched_file_raises` guards against silent misalignment.
+
+## B5. Where things live
+
+```
+config/config.yaml          ← every setting (the one file to edit)
+src/adrc_aperiodic/
+  cli.py            command line
+  config.py         loads + validates settings
+  io_edf.py         read .edf, pick the analysis channel, re-type PSG signals
+  hypnogram.py      find / read / align sleep scoring   ← the sleep-specific core
+  metadata.py       filename or manifest → participant, night, scoring file
+  preprocess.py     crop, filter, resample, pick channel
+  artifacts.py      raw-level bad spans + epoch rejection (z-scores within stage)
+  epoching.py       one epoch per scored sleep epoch
+  spectral.py       Welch PSD → FOOOF → exponent; dose curves
+  pipeline.py       orchestrates ONE night
+  batch.py          many nights → master CSV
+  diagnostics.py    per-night figures + QC page
+  reporting/        cohort stats, figures, HTML report, gallery, exports
+  gui.py            native desktop GUI
+tests/              synthetic test suite
+examples/           synthetic sleep-data generator
+docs/               documentation (start at docs/README.md)
+scripts/            launchers (run.sh, run.bat) + the smart updater (update.py)
+```
+
+---
+
+# TROUBLESHOOTING
+
+### "No sleep-scoring file found"
+Run `adrc-pipeline stages <your file>` to confirm the file is readable, then either put it
+beside the recording, add its folder to `hypnogram.search_dirs`, add a `hypnogram` column
+to a manifest, or add a new pattern to `hypnogram.file_patterns`.
+
+### "None of the N scored epochs line up with this recording"
+The scoring and the recording disagree about *when*. In order of likelihood:
+1. the scoring file belongs to a different night;
+2. the clock time is not in the column `hypnogram.columns.time` expects (default index 2);
+3. `hypnogram.epoch_sec` is wrong.
+
+`adrc-pipeline inspect <file>.edf` prints the recording's start clock, and
+`adrc-pipeline stages <file>.xlsx` prints the first few scored times. Compare them.
+
+### The run finishes but `hypnogram_alignment_ok` is False
+The scoring attached, but a sanity check failed — usually the median spacing between scored
+epochs is not 30 s, or the scoring covers less than half the recording. **Do not use those
+nights** until you know why. The gallery has a filter button for exactly this.
+
+### "Every epoch was rejected"
+Almost always units or the wrong channel. In order:
+1. check the amplitude the loader printed (`Typical peak-to-peak on …`); a plausible sleep
+   EEG is roughly 20–300 µV. If it is off by 1000×, set `edf.unit_rescale`;
+2. confirm the right channel was analysed — `adrc-pipeline inspect` lists them all, then set
+   `edf.channel`;
+3. raise `artifacts.amplitude_threshold_uv` (try 300);
+4. set `artifacts.variance_zscore_threshold` and `muscle_zscore_threshold` to `null` to
+   isolate which test is responsible.
+
+### A whole night was marked bad by the raw scan
+It wasn't — the scan refuses to apply itself when it would mark more than
+`raw_annotation.max_bad_fraction` of a night, and reports the reason in
+`auto_annotation_disabled_reason`. That message means the thresholds are mis-calibrated for
+this recording, not that the recording is bad.
+
+### One stage has a much lower yield than the others
+Expected for **W** and **N1** — they are the noisy, movement-rich stages. Worrying for
+**N3**: that usually means `artifacts.amplitude_threshold_uv` is too tight for slow waves.
+Check `fig_stage_yield.png` and the per-stage table in any QC report.
+
+### A stage is missing from the results
+It had fewer than `hypnogram.min_clean_epochs` clean epochs, so it was not fitted — the
+estimate would have been too noisy to interpret. The skipped stages and their counts are in
+`stages_skipped_too_few_epochs`.
+
+### The biomarker section says "0 participants matched"
+The ids parsed from your filenames don't match the ids in your CSV. The batch log prints
+every parsed id, and the report lists the unmatched ones on both sides. Fix
+`metadata.patterns.participant`, or add a manifest.
+
+### The run is slow, or runs out of memory
+Overnight files are large. Lower `performance.max_workers` (default 3), keep
+`performance.resample_hz` at 128, and set `performance.n_jobs: 1` to debug an error with a
+clean traceback.
+
+### The wrong channel is being analysed
+`edf.channel: null` auto-picks. With one channel that is unambiguous; with a full PSG
+montage it uses `edf.channel_preference`. Run `adrc-pipeline inspect` to see the names, then
+set `edf.channel` explicitly.
+
+### It crashed on one night and I lost the batch
+It didn't — failures are caught per night. That recording gets `status = "error"` and an
+`error_message` in the master CSV; everything else still completes.
+
+### Results changed after an update
+Compare the settings columns in `master_everything.csv` between the two runs — every row
+records the parameters that produced it, so a settings difference is visible directly in the
+data. Also check for `*.update` files from the updater.
+
+---
+
+## HIPAA / data-safety notes
+
+- Recordings, scoring files and biomarker tables **never leave the machine**. The pipeline
+  makes **zero network calls**, including both GUIs.
+- `.gitignore` excludes `.edf`, `.xlsx`, `.csv` scoring files, `participants.csv`, data
+  folders and outputs, so patient data can't be committed by accident.
+- The updater only *downloads* public code; it never uploads anything.
+- Outputs are keyed by coded ids (`SP001_N1`) — keep the code↔identity key elsewhere, per
+  your IRB.

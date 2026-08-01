@@ -1,0 +1,19 @@
+# Core runtime dependencies (clone-and-run path: `pip install -r requirements.txt`).
+# These are the same as pyproject's [project.dependencies]; kept here so people who
+# don't want to install the package can still run it.
+mne>=1.5,<2.0
+fooof>=1.1
+numpy>=1.23
+pandas>=1.5
+scipy>=1.9
+matplotlib>=3.6
+pyyaml>=6.0
+openpyxl>=3.1          # reads .xlsx sleep-scoring (hypnogram) files
+
+# Optional: only needed for drag-and-drop in the desktop GUI (`adrc-pipeline gui`).
+# The GUI works without it (falls back to Browse buttons); the launcher installs it
+# automatically the first time you open the GUI.
+# tkinterdnd2>=0.3
+
+# Optional: only needed for the alternative web GUI (`adrc-pipeline webgui`).
+# streamlit>=1.28

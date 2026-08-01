@@ -1,0 +1,73 @@
+# =============================================================================
+# HIPAA SAFETY FIRST. Nothing below is ever committed to git or pushed to a cloud.
+# Overnight PSG recordings, sleep-scoring files and ADRC biomarker tables contain
+# protected patient data and must stay on the secure machine. This file makes it
+# impossible to commit them by accident.
+# =============================================================================
+
+# --- Patient data: never commit any recording or scoring file, anywhere ---
+data/
+**/data/
+*.edf
+*.EDF
+*.rec
+*.xdf
+*.fif
+*.set
+*.bdf
+*.vhdr
+*.eeg
+# scoring / hypnogram / biomarker spreadsheets
+*.xlsx
+*.xls
+hypnogram*.csv
+**/hypnogram*.csv
+participants.csv
+**/participants.csv
+manifest.csv
+**/manifest.csv
+
+# --- Pipeline outputs (results/figures/reports derived from patient data) ---
+outputs/
+**/outputs/
+*_output/
+pipeline_output*/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.env
+*.egg
+
+# --- Testing / tooling ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- auto-update / local state (machine-specific, not part of the repo) ---
+.adrc_version
+.adrc_manifest.json
+*.update
+config/config.yaml.bak
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# --- Allow the tiny synthetic demo data used by tests/examples (NOT patient data) ---
+!examples/synthetic_data/
+!tests/fixtures/
+!config/manifest_example.csv
+!config/participants_example.csv
