@@ -137,10 +137,12 @@ def _takeaways(st: Dict[str, Any]) -> str:
     stab = st.get("stabilization") or {}
     if stab.get("precise_minutes_median") not in (None, ""):
         bullets.append(
-            f"Per night, the estimate became <b>precise</b> (independent halves agree) after a "
-            f"median of <b>{stab.get('precise_minutes_median')} min</b>, but only reached its "
+            f"Per night, the estimate became <b>precise</b> (its two independent halves agree) "
+            f"after a median of <b>{stab.get('precise_minutes_median')} min</b>, and reached its "
             f"<b>full-night value</b> after a median of "
-            f"<b>{stab.get('reach_full_value_minutes_median','—')} min</b>.")
+            f"<b>{stab.get('reach_full_value_minutes_median', '—')} min</b>. These are different "
+            "properties &mdash; precision and freedom from bias &mdash; and either can be the "
+            "later of the two.")
     bio = st.get("biomarkers") or {}
     if isinstance(bio.get("table"), pd.DataFrame) and not bio["table"].empty:
         sig = bio["table"][bio["table"]["significant"] == True]  # noqa: E712
