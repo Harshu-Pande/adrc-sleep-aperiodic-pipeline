@@ -133,7 +133,8 @@ def run_pipeline(input_edf: str, cfg: Optional[Config] = None,
 
     raw = pick_analysis_channel(raw, analysis_channel)
     raw, stage_info = attach_stages(raw, cfg, input_edf, participant=meta.participant,
-                                    explicit_path=meta.hypnogram_path or None)
+                                    explicit_path=meta.hypnogram_path or None,
+                                    night=meta.night, visit=meta.visit)
     raw = crop_recording(raw, cfg.get("crop", "start_sec"), cfg.get("crop", "stop_sec"))
 
     expected = cfg.get("crop", "expected_duration_min")
@@ -431,7 +432,8 @@ def _build_master_record(meta: FileMetadata, subject_id: str, settings_cols: Dic
 
     record: Dict[str, Any] = dict(
         subject_id=subject_id, file_stem=Path(meta.path).stem,
-        participant=meta.participant, night=meta.night,
+        participant=meta.participant, visit=meta.visit, night=meta.night,
+        identity_flags=";".join(meta.flags),
         status="ok", error_message="")
     record.update(settings_cols)
     record.update(stage_info.flat_record())
@@ -443,6 +445,7 @@ def _build_master_record(meta: FileMetadata, subject_id: str, settings_cols: Dic
     record.update(dict(
         primary_stage=primary_stage,
         PRIMARY_exponent=pm.get("aperiodic_exponent", ""),
+        PRIMARY_slope=pm.get("aperiodic_slope", ""),
         PRIMARY_offset=pm.get("aperiodic_offset", ""),
         PRIMARY_r_squared=pm.get("r_squared", ""),
         PRIMARY_clean_minutes=(round(per_stage.get(primary_stage, {}).get("kept", 0)
@@ -451,6 +454,7 @@ def _build_master_record(meta: FileMetadata, subject_id: str, settings_cols: Dic
 
     for stage, m in stage_metrics.items():
         record[f"{stage}_exponent"] = m.get("aperiodic_exponent", "")
+        record[f"{stage}_slope"] = m.get("aperiodic_slope", "")
         record[f"{stage}_offset"] = m.get("aperiodic_offset", "")
         record[f"{stage}_r2"] = m.get("r_squared", "")
         record[f"{stage}_fit_error"] = m.get("fit_error", "")

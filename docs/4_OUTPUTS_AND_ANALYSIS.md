@@ -202,33 +202,82 @@ family.
 lists unmatched ids on both sides — a silent id mismatch is the difference between "no
 association" and "no data".
 
-### The biphasic hypothesis → `fig_trajectory.png`, `fig_clinical_stage.png`, `stats_trajectory.csv`, `stats_trajectory_clinical_stages.csv`
+### Pathology, cognition and the exponent → `fig_pathology_markers.png`, `fig_group_contrasts.png`, `stats_pathology_markers.csv`
 
-**The study's central question.** Is the exponent flatter early in AD and steeper later?
+**The study's primary question,** and a replication attempt of **Ranasinghe et al. 2025**
+(*Nat Commun* 16:7957): does the aperiodic exponent track Alzheimer's pathology and
+cognition the way it does in awake MEG?
 
-`stats_trajectory.csv` has one row per (sleep stage × disease axis):
+> **Sign convention — read this first, or every number below is ambiguous.** This
+> pipeline reports the FOOOF **exponent**, always non-negative: **higher = steeper**,
+> **lower = flatter**. The paper reports the regression **slope** (= −exponent), which is
+> negative, so in *their* units higher means flatter. The paper's *"more amyloid → more
+> excitability"* is, in this CSV, **"more amyloid → LOWER exponent"**. Both columns are
+> written out.
+
+`stats_pathology_markers.csv` has one row per (sleep stage × marker):
 
 | Column | Meaning |
 |---|---|
-| `spearman_rho`, `spearman_p` | unadjusted monotone association, for orientation |
-| `linear_beta`, `linear_p` | adjusted linear model (age, sex, education) |
-| `quadratic_beta`, `quadratic_p_raw`, `quadratic_p_adjusted` | the quadratic term — **reported but never sufficient** |
-| `aic_favours`, `delta_aic` | does the curve beat a straight line, as a number |
-| `two_lines_shape` | `U (flatter then steeper)`, `inverted-U`, or `none` |
-| `two_lines_slope_low/high`, `two_lines_p_low/high` | the two segments — **both must be significant** |
-| `breakpoint` | where the two-lines test split the data |
-| `turning_point`, `turning_ci_low/high` | the quadratic's turn, with a bootstrap CI |
-| `supports_biphasic` | ★ **True only if all three criteria hold** |
+| `marker`, `label` | the pathology or cognition variable, e.g. `z_pib` = amyloid |
+| `n` | participants in the model — **one row per person**, nights and visits averaged first |
+| `predicted` | the direction the paper predicts for the **exponent**: `-` = flatter with more pathology |
+| `observed` | the direction actually found |
+| `matches_prediction` | ★ did the two agree |
+| `spearman_rho` | unadjusted monotone association, for orientation |
+| `adjusted_beta_exponent` | covariate-adjusted slope of the exponent on the marker (age, sex, education) |
+| `adjusted_beta_slope` | the same in the **paper's** units (the mirror image) |
+| `adjusted_p_raw`, `adjusted_p_corrected` | before and after correction across every combination tested |
+| `significant_and_predicted` | ★★ **the actual claim**: survived correction *and* went the predicted way |
+| `interpretation` | the row in one plain-English sentence |
 
-> ⚠️ **`quadratic_p` alone means nothing here.** A monotone relationship that flattens off
-> produces a highly significant quadratic term. Read `supports_biphasic`, and look at
-> `fig_trajectory.png` — each panel draws the two fitted segments and the break so you can
-> see whether the reversal is actually in the cloud of points.
+> A highly significant effect in the **wrong** direction is evidence *against* the paper,
+> not for it. That is why `significant_and_predicted` exists as its own column, and why
+> the report's headline is `replicated_in` rather than a count of small p-values.
 
-`stats_trajectory_clinical_stages.csv` gives the same question across the ordered
-continuum (CN amyloid− → preclinical → MCI → dementia), with a **linear trend** and a
-**quadratic contrast**. If the trend is strong and the quadratic is not, the data say
-monotone regardless of the framing.
+`fig_group_contrasts.png` carries the paper's two group analyses: impaired vs unimpaired
+(their Fig 2I), and exponent by cognition quartile (Fig 2J/K, where the worst quartile was
+the most excitable). MMSE quartiles are cut on **rank**, because MMSE piles up at 30 and
+cutting on raw values collapses the split; if more than half the values are tied the row
+carries a `caveat` saying so.
+
+### Exploratory: is it biphasic? → `fig_clinical_stage.png`, `stats_biphasic_exploratory.csv`
+
+Beyond the paper: the idea that the exponent flattens *early* in the disease and steepens
+again *later*. Two things are done differently here from the obvious version of that test.
+
+**First, the cohort-coverage check runs before the result and gates how you read it.** A
+two-phase trajectory needs participants at *both* ends of the disease course. An ADRC
+sleep cohort — like the reference cohort, which was early-stage only — is usually mostly
+cognitively normal and early MCI. The right panel of `fig_clinical_stage.png` shows the
+count at each stage, and the report prints one of three verdicts:
+
+| Verdict | What a null result then means |
+|---|---|
+| `cannot address a two-phase model` | **Nothing.** Only one limb is in the data. Not evidence against the hypothesis |
+| `weak for a two-phase model` | Mostly the early limb — a monotone relationship is what you'd expect to see |
+| `can address a two-phase model` | Both limbs represented; the test is informative either way |
+
+**Second, it is tested against disease STAGE, not amyloid.** Amyloid rises early and then
+plateaus, so it does not order people along the disease course: a high-amyloid participant
+may be preclinical or demented. A U-shape in amyloid would not be evidence of a two-phase
+trajectory, so the axis is the ordered continuum (CN amyloid− → preclinical → MCI →
+dementia).
+
+`stats_biphasic_exploratory.csv`, one row per sleep stage:
+
+| Column | Meaning |
+|---|---|
+| `monotone_rho`, `monotone_p` | is it simply monotone across the continuum? |
+| `shape` | `U (flatter then steeper)`, `inverted-U`, or blank |
+| `p_low`, `p_high` | the two segments — **both must be significant, with opposite signs** |
+| `turning_point` | where the curve turns, with a bootstrap CI |
+| `supports_biphasic` | ★ True only if all three criteria hold |
+
+> ⚠️ **A significant quadratic term means nothing here.** A monotone relationship that
+> merely flattens off at one end produces a highly significant quadratic term, so that
+> test cannot tell "rises then falls" from "rises then stops rising" (Simonsohn 2018,
+> *AMPPS* 1:538–555). Read `supports_biphasic`, and look at the figure.
 
 ### The analysis table → `analysis_table_with_participant_data.csv`
 One row per (night × sleep stage) with the exponent, its QC, and every ADRC participant
@@ -259,8 +308,8 @@ choice. A low correlation means the band is doing real work and should be pre-re
 | `stats_settling_sensitivity.csv` | settling minutes across tolerances |
 | `stats_band_sensitivity.csv` | primary vs sensitivity band agreement |
 | `stats_biomarkers.csv` | every biomarker / group test, with adjusted p |
-| `stats_trajectory.csv` | ★ the biphasic tests: one row per sleep stage × disease axis |
-| `stats_trajectory_clinical_stages.csv` | exponent across the AD continuum, with linear and quadratic contrasts |
+| `stats_pathology_markers.csv` | ★★ the primary result: one row per sleep stage × marker, with the predicted vs observed direction |
+| `stats_biphasic_exploratory.csv` | the exploratory reversal test across the AD continuum, one row per sleep stage |
 | `stats_summary.csv` | every scalar in one row |
 
 ---

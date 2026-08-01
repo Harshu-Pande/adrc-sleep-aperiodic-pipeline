@@ -18,9 +18,14 @@ from .metadata import MetadataResolver
 from .pipeline import PipelineResult, run_pipeline
 
 # Extensions that are clearly not recordings, skipped when the pattern is broad ("*").
+# The Persyst family is the important part here: 8-10 sidecar files travel alongside
+# EVERY .edf in the raw ADRC folder (montages, scoring, event logs, oxygen channels),
+# which is why those directories look so crowded. None of them are EEG.
+_PERSYST_EXTS = {".pshsc", ".pspnt", ".psepc", ".psevlog", ".pspressevt", ".stp",
+                 ".xmtg", ".sao2", ".tco2", ".etco2", ".reports", ".psrst", ".pslay"}
 _NON_DATA_EXTS = {".csv", ".tsv", ".txt", ".md", ".html", ".htm", ".png", ".jpg", ".jpeg",
                   ".gif", ".pdf", ".json", ".yaml", ".yml", ".log", ".zip", ".gz", ".xlsx",
-                  ".xls", ".docx", ".pptx", ".py", ".ipynb", ".ds_store"}
+                  ".xls", ".docx", ".pptx", ".py", ".ipynb", ".ds_store"} | _PERSYST_EXTS
 
 
 def output_has_results(output_dir: str | Path) -> bool:
@@ -53,7 +58,8 @@ def find_recordings(input_dir: str | Path, pattern: str = "*.edf",
 
 
 MASTER_LEAD_COLS = [
-    "subject_id", "file_stem", "participant", "night", "status", "error_message",
+    "subject_id", "file_stem", "participant", "visit", "night", "identity_flags",
+    "status", "error_message",
     "input_file", "analysis_channel", "original_duration_h",
     "recording_start_date", "recording_start_clock",
     "hypnogram_source", "hypnogram_file", "hypnogram_alignment_ok",
@@ -132,13 +138,21 @@ def run_batch(cfg: Optional[Config] = None, input_files: Optional[Iterable[Path]
 
     # Print the participant ids we derived. They are the join key to the biomarker
     # table, so a typo here quietly empties the whole biomarker section later.
-    info("\nParticipant ids parsed from filenames (these join to stats.participants_csv):")
+    flagged = [m for m in metas if m.flags]
+    info("\nIdentity parsed from each path - (participant, visit, night). The participant "
+         "id is the join key to the ADRC table:")
     preview = metas if len(metas) <= 25 else metas[:25]
     for m in preview:
-        info(f"  {Path(m.path).name:<44} -> participant {m.participant!r}, night {m.night!r}")
+        flag = f"  [{';'.join(m.flags)}]" if m.flags else ""
+        info(f"  {Path(m.path).name:<44} -> {m.subject_id}{flag}")
     if len(metas) > len(preview):
         info(f"  ... and {len(metas) - len(preview)} more "
-             f"({len({m.participant for m in metas})} distinct participant ids in total)")
+             f"({len({m.participant for m in metas})} participant(s), "
+             f"{len({(m.participant, m.visit) for m in metas})} visit(s), "
+             f"{len(metas)} night(s))")
+    if flagged:
+        warn(f"{len(flagged)} recording(s) needed a fallback or are ambiguous - see the "
+             "identity_flags column and the preflight report. None were dropped.")
 
     payloads = [(str(f), cfg, m) for f, m in zip(files, metas)]
     outcomes: List[Any] = [None] * len(files)
@@ -177,7 +191,9 @@ def run_batch(cfg: Optional[Config] = None, input_files: Optional[Iterable[Path]
             master_records.append(dict(
                 subject_id=meta.subject_id, input_file=meta.path,
                 file_stem=Path(meta.path).stem, participant=meta.participant,
-                night=meta.night, status="error", error_message=payload))
+                visit=meta.visit, night=meta.night,
+                identity_flags=";".join(meta.flags),
+                status="error", error_message=payload))
 
     combined_df = pd.concat(combined_rows, ignore_index=True) if combined_rows else pd.DataFrame()
     combined_path = out_dir / "combined_aperiodic_results.csv"

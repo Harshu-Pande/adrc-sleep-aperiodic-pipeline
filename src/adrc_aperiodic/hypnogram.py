@@ -21,6 +21,7 @@ mis-staged night.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
@@ -91,6 +92,17 @@ class StageInfo:
 # candidates are equally good.
 # ---------------------------------------------------------------------------
 SCORING_EXTS = {".xlsx", ".xls", ".csv", ".tsv", ".txt"}
+
+
+def _norm(name: str) -> str:
+    """Lower-case and strip ALL whitespace.
+
+    Real epoch-report filenames sometimes carry a stray leading space before
+    "EpochReport" (``SP064_V1_N1_ EpochReport.xlsx``). Normalising both the candidate
+    and the pattern the same way means that file matches instead of silently going
+    unpaired.
+    """
+    return re.sub(r"\s+", "", str(name)).lower()
 
 # One index per set of search roots, shared across every recording in a batch. Without
 # this, N recordings x M patterns x a recursive walk is minutes of pure directory I/O.
@@ -171,7 +183,8 @@ def _owner_stem(candidate: Path, stems: Sequence[str]) -> Optional[str]:
 
 
 def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
-                        explicit: Optional[str] = None) -> PairResult:
+                        explicit: Optional[str] = None, night: str = "",
+                        visit: str = "") -> PairResult:
     """Locate the scoring file for one recording.
 
     Order of preference: an explicit path (from the manifest) wins; then each pattern in
@@ -211,8 +224,9 @@ def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
     owned = [p for p in index if (_owner_stem(p, stems) or stem) == stem]
 
     for pattern in (hyp.get("file_patterns") or []):
-        filled = str(pattern).format(stem=stem, participant=participant or stem)
-        matches = [p for p in owned if fnmatch(p.name.lower(), filled.lower())]
+        filled = str(pattern).format(stem=stem, participant=participant or stem,
+                                     night=night or "*", visit=visit or "*")
+        matches = [p for p in owned if fnmatch(_norm(p.name), _norm(filled))]
         if not matches:
             continue
         if len(matches) == 1:
@@ -393,7 +407,8 @@ def embedded_stages_present(raw: mne.io.BaseRaw, cfg: Config) -> bool:
 
 
 def attach_stages(raw: mne.io.BaseRaw, cfg: Config, edf_path: str | Path,
-                  participant: str = "", explicit_path: Optional[str] = None
+                  participant: str = "", explicit_path: Optional[str] = None,
+                  night: str = "", visit: str = ""
                   ) -> Tuple[mne.io.BaseRaw, StageInfo]:
     """Attach canonical sleep stages to ``raw`` as MNE annotations.
 
@@ -437,7 +452,8 @@ def attach_stages(raw: mne.io.BaseRaw, cfg: Config, edf_path: str | Path,
         return raw, st
 
     # ---------------- sidecar ----------------
-    pair = find_hypnogram_file(edf_path, participant, cfg, explicit=explicit_path)
+    pair = find_hypnogram_file(edf_path, participant, cfg, explicit=explicit_path,
+                               night=night, visit=visit)
     if not pair:
         msg = (f"No sleep-scoring file found for {Path(edf_path).name} ({pair.note}).")
         if source == "sidecar":

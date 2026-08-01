@@ -307,23 +307,54 @@ via `linkage.py`, then **date-matches** an imaging visit to it.
 Nights whose nearest visit falls outside `cohort.match_window_years` are dropped and
 counted, not silently kept with a five-year gap.
 
-## `trajectory.py` — the biphasic hypothesis
+## `trajectory.py` — does the exponent track Alzheimer's pathology?
 
-The scientific core, and the module written most defensively, because a non-monotonic
-claim is easy to confirm by accident.
+The scientific core. It is built around **Ranasinghe et al. 2025** (*Nature
+Communications* 16:7957), which measured the aperiodic slope with MEG in 82
+biomarker-positive early-stage AD patients and found a **monotone** pattern: more amyloid,
+more tau, more hypometabolism and worse cognition each went with a **flatter** slope —
+more neural excitability. There is no U-shape in that paper, and there could not be: every
+patient was CDR 0.5–1, so only the first limb of any two-phase model was ever sampled.
+
+### The sign convention, which is the easiest thing here to get wrong
+
+| | this pipeline | the paper |
+|---|---|---|
+| quantity | FOOOF **exponent** χ | regression **slope** = −χ |
+| range | always **non-negative** | always negative |
+| higher value means | **steeper** → *less* excitable | flatter → *more* excitable |
+| the paper's headline, in these units | more amyloid → **lower exponent** | more amyloid → higher slope |
+
+Both are written to every output (`{stage}_exponent` and `{stage}_slope`), and every
+marker carries an explicit `expect_exponent` in **our** units so a direction can never be
+inferred from a p-value alone.
+
+### Primary — the paper's directional tests
 
 | Function | What and why |
 |---|---|
-| `two_lines_test` | **The test that decides it.** Fits a line either side of a break and requires both slopes individually significant *and* opposite in sign. The break is placed by Simonsohn's Robin Hood procedure. A significant quadratic term does **not** establish a U — see methods §1.11 |
-| `bootstrap_turning_point` | Where the curve turns, with a bootstrap CI. A turning point whose CI spans most of the data range has not been located, whatever the p-values say |
+| `one_row_per_participant` | Averages a person's nights and visits **first**, so a participant with four recordings is one data point, not four |
+| `test_marker` | One sleep stage × one marker: Pearson, Spearman, and a covariate-adjusted linear model. Reports `observed_exponent_direction`, `direction_matches_prediction` and a plain-English `interpretation` — because "significant" and "significant *in the predicted direction*" are different claims and only the second replicates the paper |
+| `group_comparison` | Impaired vs unimpaired (the paper's Fig 2I), Mann–Whitney, with the direction spelled out |
+| `mmse_quartiles` | Exponent by cognition quartile (Fig 2J/K). Cuts on **rank**, because MMSE is ceiling-clustered and cutting on raw values collapses the split; flags the tied fraction so quartiles of a ceiling-bound score aren't over-read |
+| `compute_trajectory` | Runs every combination, corrects across all of them, and reports `replicated_in` — significant **and** predicted |
+
+### Exploratory — the biphasic question
+
+The two-phase idea (flatter early, steeper late) goes beyond the paper. Two things are
+done differently from the naive version of that test.
+
+| Function | What and why |
+|---|---|
+| `stage_coverage` | **Runs first and gates the interpretation.** A biphasic trajectory needs people at both ends of the disease course. If the cohort is mostly CN and early MCI — as an ADRC sleep cohort usually is — the verdict is *"cannot address a two-phase model"*, and a null result says nothing about the hypothesis |
 | `clinical_stage` | Orders participants CN amyloid− → preclinical → MCI → dementia. Amyloid positivity splits the cognitively normal group, because "early in the disease" means biomarker-positive but unimpaired |
-| `analyse_axis` | One sleep stage × one continuous axis: correlation, adjusted linear and quadratic models, AIC comparison, the two tests above. **Averages a participant's nights first** so nobody counts twice |
-| `analyse_clinical_stages` | Group means across the ordering, with a **linear trend** and an orthogonal **quadratic contrast** — so monotone and biphasic predictions are distinguished rather than conflated |
-| `compute_trajectory` | Runs every combination, corrects the quadratic p-values across all of them, and reports which (if any) met all three criteria |
+| `biphasic_on_stage` | Runs the reversal test on the **ordered clinical stage**, not on amyloid. Amyloid rises early and then plateaus, so it does not order people along the disease course: a high-amyloid participant may be preclinical or demented, and a U in amyloid would not be evidence of a two-phase trajectory |
+| `two_lines_test` | Fits a line either side of a break and requires both slopes individually significant *and* opposite in sign, with the break placed by Simonsohn's Robin Hood procedure. A significant quadratic term does **not** establish a U — see methods §1.11 |
+| `bootstrap_turning_point` | Where the curve turns, with a bootstrap CI. A turning point whose CI spans most of the data range has not been located, whatever the p-values say |
 
 Covariates (`visitage`, `SEX`, `EDUC`) enter every model. Age matters most: the exponent
-flattens with normal aging, which on its own would produce the "flatter early" half of the
-hypothesis.
+flattens with normal aging *and* AD severity rises with age, so without that adjustment
+part of any "flatter with pathology" result is simply an age effect.
 
 ## `reporting/` — cohort layer
 

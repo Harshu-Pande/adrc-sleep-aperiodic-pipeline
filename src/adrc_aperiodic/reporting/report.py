@@ -122,28 +122,53 @@ def _linkage_html(meta: Dict[str, Any]) -> str:
     return out
 
 
-def _trajectory_html(traj: Dict[str, Any]) -> str:
+def _marker_html(traj: Dict[str, Any]) -> str:
+    """The primary result: did we replicate the paper's directional predictions?"""
     if not traj or traj.get("note"):
         return (f"<p class='muted'>{html.escape(str((traj or {}).get('note', 'not run')))}."
                 "</p>")
     bits: List[str] = []
-    supported = traj.get("biphasic_supported_in") or []
-    if supported:
-        bits.append(
-            "<p class='warn'><b>A biphasic pattern met all three criteria in: "
-            f"{html.escape(', '.join(supported))}.</b> That means both segments of the "
-            "two-lines test were individually significant with opposite signs, and the "
-            "turning point was inside the data and reasonably well located. Read the "
-            "figure before believing it &mdash; and note how many combinations were "
-            "tested.</p>")
+    rep = traj.get("replicated_in") or []
+    if rep:
+        bits.append(f"<p class='warn'><b>Replicated in the predicted direction: "
+                    f"{html.escape(', '.join(rep))}.</b> Significant after correction "
+                    "<i>and</i> in the direction the paper predicts &mdash; both are "
+                    "required, because a significant effect the wrong way round is not a "
+                    "replication.</p>")
     else:
-        bits.append(
-            "<p>No sleep-stage × disease-axis combination met all three criteria for a "
-            "biphasic relationship (two significant opposite-signed slopes, plus a "
-            "turning point located inside the data). A significant quadratic term alone "
-            "does <b>not</b> count &mdash; see the note below.</p>")
+        bits.append("<p>No sleep-stage × marker combination was both significant after "
+                    "correction and in the predicted direction. At an ADRC sleep cohort's "
+                    "sample size that is an expected outcome, not a refutation &mdash; "
+                    "read the effect sizes and the direction column.</p>")
     bits.append(_df_html(traj.get("table")))
     return "".join(bits)
+
+
+def _coverage_html(cov: Dict[str, Any]) -> str:
+    """Can this cohort even see two phases? Stated before any biphasic result."""
+    if not cov or cov.get("note"):
+        return f"<p class='muted'>{html.escape(str((cov or {}).get('note', 'unavailable')))}</p>"
+    counts = cov.get("counts", {})
+    tbl = "".join(f"<tr><td class='k'>{html.escape(str(k))}</td><td>{v}</td></tr>"
+                  for k, v in counts.items())
+    verdict = str(cov.get("verdict", ""))
+    css = "warn" if verdict != "can address a two-phase model" else "small"
+    return (f"<table class='tbl'>{tbl}</table>"
+            f"<p class='{css}'><b>{html.escape(verdict)}</b> &mdash; "
+            f"{html.escape(str(cov.get('reason', '')))}</p>")
+
+
+def _biphasic_html(traj: Dict[str, Any]) -> str:
+    if not traj or "biphasic_table" not in traj:
+        return "<p class='muted'>Not run.</p>"
+    supported = traj.get("biphasic_supported_in") or []
+    head = (f"<p class='warn'><b>A reversal met all three criteria in: "
+            f"{html.escape(', '.join(supported))}.</b> Read the coverage table above "
+            "before believing it.</p>" if supported else
+            "<p>No sleep stage showed a reversal meeting all three criteria (two "
+            "significant opposite-signed slopes, plus a turning point located inside the "
+            "data).</p>")
+    return head + _df_html(traj.get("biphasic_table"))
 
 
 def _takeaways(st: Dict[str, Any]) -> str:
@@ -202,19 +227,29 @@ def _takeaways(st: Dict[str, Any]) -> str:
                            "correction</b> at this sample size — read the effect sizes and "
                            "treat this as inconclusive rather than null.")
     traj = st.get("trajectory") or {}
-    if traj.get("biphasic_supported_in"):
+    rep = traj.get("replicated_in") or []
+    if rep:
         bullets.append(
-            "<b>The biphasic hypothesis is supported in "
-            f"{html.escape(', '.join(traj['biphasic_supported_in']))}</b> — both segments "
-            "of the two-lines test significant with opposite signs, and a turning point "
-            "located inside the data. Section 8 has the caveats.")
+            "<b>Replicated Ranasinghe et&nbsp;al. in "
+            f"{html.escape(', '.join(rep))}</b> — significant after correction and in the "
+            "predicted direction (flatter slope with more pathology).")
     elif isinstance(traj.get("table"), pd.DataFrame) and not traj["table"].empty:
         bullets.append(
-            "<b>No biphasic relationship met all three criteria</b> in any sleep stage × "
-            "disease axis tested. A significant quadratic term alone does not count; "
-            "section 8 explains why.")
+            "<b>No pathology marker was both significant after correction and in the "
+            "predicted direction.</b> At this sample size that is an expected outcome "
+            "rather than a refutation — read the effect sizes in section 8.")
     elif traj.get("note"):
-        bullets.append(f"Disease-trajectory analysis not run: {html.escape(str(traj['note']))}.")
+        bullets.append(f"Pathology analysis not run: {html.escape(str(traj['note']))}.")
+    cov = traj.get("coverage") or {}
+    if cov.get("verdict") and cov["verdict"] != "can address a two-phase model":
+        bullets.append(
+            f"<b>On the biphasic question: this cohort {html.escape(cov['verdict'])}.</b> "
+            f"{html.escape(str(cov.get('reason', '')))}")
+    elif traj.get("biphasic_supported_in"):
+        bullets.append(
+            "<b>A reversal across disease stage was detected in "
+            f"{html.escape(', '.join(traj['biphasic_supported_in']))}</b> — see section 8 "
+            "for what that does and does not establish.")
 
     if not bullets:
         return ("<p class='muted'>Takeaways will populate once a few complete nights have been "
@@ -267,8 +302,8 @@ def build_cohort_outputs(cfg: Config, master_df: pd.DataFrame, results: List[Any
     _save("settling_sensitivity", (st.get("settling_sensitivity") or {}).get("table"))
     _save("band_sensitivity", (st.get("band_sensitivity") or {}).get("table"))
     _save("biomarkers", (st.get("biomarkers") or {}).get("table"))
-    _save("trajectory", (st.get("trajectory") or {}).get("table"))
-    _save("trajectory_clinical_stages", (st.get("trajectory") or {}).get("clinical_table"))
+    _save("pathology_markers", (st.get("trajectory") or {}).get("table"))
+    _save("biphasic_exploratory", (st.get("trajectory") or {}).get("biphasic_table"))
     adf = (st.get("trajectory") or {}).get("analysis_df")
     if isinstance(adf, pd.DataFrame) and not adf.empty:
         p = out_dir / "analysis_table_with_participant_data.csv"
@@ -427,46 +462,71 @@ you can see directly whether a conclusion is a property of the brain or of the b
 not the ranking, so between-group conclusions survive. A low correlation means the band choice
 is doing real work and should be pre-registered.</p>
 
-<h2>8. The biphasic hypothesis: does the exponent flatten early and steepen later?</h2>
-<p>The study's central claim is that in Alzheimer's disease the aperiodic exponent is
-<b>flatter early</b> (a shift toward excitation) and <b>steeper later</b>
-(hypoexcitability) &mdash; a U shape against disease severity, not a straight line.</p>
+<h2>8. Does the exponent track Alzheimer's pathology?</h2>
+<p>The reference for this study is <b>Ranasinghe et&nbsp;al. 2025</b> (<i>Nature
+Communications</i> 16:7957), which measured the aperiodic slope from MEG in 82
+biomarker-positive early-stage AD patients and found a <b>monotone</b> pattern: higher
+amyloid, higher tau, greater hypometabolism and worse cognition all went with a
+<b>flatter</b> slope &mdash; more neural excitability. There is no U-shape in that paper,
+and there could not be: every patient was early-stage, so only the first limb of any
+two-phase model was sampled.</p>
+
+<p style='background:#eef4f8;border-left:4px solid #2a6f97;padding:10px 14px;border-radius:4px;font-size:.9rem'>
+<b>Sign convention &mdash; read this before interpreting any number below.</b><br>
+This pipeline reports the FOOOF <b>exponent</b>, which is always <b>non-negative</b>:
+<b>higher = steeper, lower = flatter</b>. The paper reports the regression <b>slope</b>,
+which is negative (slope = &minus;exponent), so in <i>their</i> units a "higher value"
+means flatter. Same quantity, opposite direction of reading. Concretely, the paper's
+"higher amyloid &rarr; higher excitability" is, in this table,
+<b>"higher amyloid &rarr; LOWER exponent"</b>. Every marker carries an explicit predicted
+direction and the table says whether the observed direction matched it. Both
+<code>exponent</code> and <code>slope</code> columns are written to the CSVs.</p>
 
 <h3>Linking the EEG to the ADRC participant table</h3>
-<p class='small'>Participant characteristics come from the <b>adrceeg</b> R package, which
-merges the raw ADRC exports into one longitudinal table. Each night is linked to a
-participant, and the imaging visit <b>nearest the recording date</b> is attached, with the
-gap recorded.</p>
+<p class='small'>Participant characteristics come from the <b>adrceeg</b> R package. Each
+night is linked to a participant, and the imaging visit <b>nearest the recording date</b>
+is attached, with the gap recorded.</p>
 {_linkage_html(st.get('cohort_link') or {})}
 
-<h3>Across the Alzheimer's continuum</h3>
-{_img(figs.get('clinical_stage', ''), out_dir)}
-{_df_html((st.get('trajectory') or {}).get('clinical_table'))}
-<p class='small'>Two contrasts are reported on the ordered stages: a <b>linear trend</b>
-(what a simple "gets worse" hypothesis predicts) and a <b>quadratic contrast</b> (what a
-biphasic hypothesis predicts &mdash; the middle groups differing from both ends in the same
-direction). If the linear trend is strong and the quadratic is not, the data say monotone,
-whatever the framing.</p>
+<h3>Primary: the paper's directional predictions</h3>
+{_marker_html(st.get('trajectory') or {})}
+{_img(figs.get('markers', ''), out_dir)}
+<p class='small'>Every model uses <b>one value per participant</b> (a person's nights and
+visits are averaged, never counted twice) and adjusts for age, sex and education. Age
+matters most: the exponent flattens with normal aging, and AD severity rises with age, so
+without that adjustment part of any "flatter with pathology" result is an age effect.
+p-values are corrected across all sleep-stage × marker combinations tested.</p>
 
-<h3>Against continuous disease severity</h3>
-{_trajectory_html(st.get('trajectory') or {})}
-{_img(figs.get('trajectory', ''), out_dir)}
+<h3>Impaired vs unimpaired, and by cognitive quartile</h3>
+<p class='small'>The paper's group contrast (AD vs controls) and its MMSE-quartile
+analysis, which found the worst quartile the most excitable.</p>
+{_img(figs.get('groups', ''), out_dir)}
+
+<h3>Exploratory: is the relationship biphasic?</h3>
+<p>Beyond the paper: the idea that the exponent flattens <i>early</i> in the disease and
+steepens again <i>later</i>. Two things are done differently here from the naive version
+of that test.</p>
+<p><b>First, can this cohort even see two phases?</b> A biphasic trajectory needs people
+at both ends of the disease course. If the cohort is mostly cognitively normal and early
+MCI &mdash; as an ADRC sleep cohort usually is, and as the reference cohort was &mdash;
+only one limb exists in the data and a null result says nothing about the hypothesis.</p>
+{_coverage_html((st.get('trajectory') or {}).get('coverage') or {})}
+
+<p><b>Second, it is tested against disease STAGE, not amyloid level.</b> Amyloid rises
+early and then plateaus, so it does not order people along the disease course: a
+high-amyloid participant may be preclinical or demented. A U-shape in amyloid would not be
+evidence for a two-phase trajectory.</p>
+{_biphasic_html(st.get('trajectory') or {})}
+{_img(figs.get('clinical_stage', ''), out_dir)}
+
 <p style='background:#fff8e6;border-left:4px solid #e9a23b;padding:8px 12px;border-radius:4px;font-size:.9rem'>
 <b>Why a significant quadratic term is not enough.</b> The reflex test for a U shape is to
-add a squared term and check its p-value. That test is known to be invalid: it is
-frequently significant for data that is genuinely <i>monotone</i> and merely flattens off
-at one end, so it cannot distinguish "rises then falls" from "rises then stops rising"
-(Simonsohn 2018, <i>Two lines: a valid alternative to the invalid testing of U-shaped
-relationships</i>, AMPPS 1:538&ndash;555). This report therefore requires <b>three</b>
-things before calling a relationship biphasic: both segments of the two-lines test
-individually significant, their slopes of <b>opposite sign</b>, and a turning point that
-sits inside the data with a bootstrap CI narrower than half its range. All models adjust
-for age, sex and education &mdash; age matters especially, because the exponent flattens
-with normal aging, which on its own would manufacture the "flatter early" half of the
-hypothesis.</p>
-<p class='small'>Every model uses <b>one value per participant</b>: a person with two nights
-is averaged, not counted twice. Quadratic p-values are corrected across all sleep-stage ×
-axis combinations tested.</p>
+add a squared term and check its p-value. That test is invalid: it is frequently
+significant for data that is genuinely <i>monotone</i> and merely flattens off at one end,
+so it cannot distinguish "rises then falls" from "rises then stops rising"
+(Simonsohn 2018, <i>AMPPS</i> 1:538&ndash;555). A reversal is reported here only when the
+two-lines test finds two individually significant slopes of <b>opposite sign</b> AND the
+turning point sits inside the data with a bootstrap CI narrower than half its range.</p>
 
 <h2>Limitations &amp; how to read this</h2>
 <ul class='small'>

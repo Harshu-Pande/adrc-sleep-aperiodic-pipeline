@@ -29,13 +29,22 @@ DEFAULTS: Dict[str, Any] = {
     },
     "metadata": {
         "patterns": {
-            "participant": r"([A-Za-z]{2,6}[0-9]{2,6})",
-            "night": r"[_-]N(?:IGHT)?[ _-]?([0-9]+)",
+            # SP### is 100% reliable per the dataset's extraction guide. Searched in
+            # the filename first, then the enclosing path (raw Persyst exports carry
+            # no id in their own name).
+            "participant": r"\b(SP[0-9]{3})\b|([A-Za-z]{2,6}[0-9]{2,6})",
+            # N1..N6, case-insensitive, with or without a separator (SP###N3.edf).
+            "night": r"[_\- ]?N(?:IGHT)?[_\- ]?([0-9]+)",
+            # V# in the filename is ground truth for the visit.
+            "visit": r"[_\- ]V(?:ISIT)?[_\- ]?([0-9]+)",
+            # ...else the enclosing SP###_A#/SP###_V# folder.
+            "visit_folder": r"SP[0-9]{3}[_\- ]?[AV]([0-9]+)",
         },
         "participant_upper": True,
         "participant_prefix": "",
         "participant_zero_pad": 0,
         "default_night": "1",
+        "default_visit": "1",
         "manifest": None,
     },
     "edf": {
@@ -50,12 +59,20 @@ DEFAULTS: Dict[str, Any] = {
     },
     "hypnogram": {
         "source": "auto",
+        # Every spelling observed in the real folder. Matching is case-insensitive and
+        # whitespace is normalised first, so a leading space in "_ EpochReport.xlsx"
+        # and variants like _Epoch_Report / _EpochReports / _EPOCHREPORTS all hit.
         "file_patterns": ["{stem}_EpochReport.xlsx", "{stem}_EpochReport.xls",
+                          "{stem}_EpochReports.xlsx", "{stem}_Epoch_Report.xlsx",
+                          "{stem}_Epoch_Reports.xlsx", "{stem}_EpochReport*.xls*",
                           "{stem}.xlsx", "{stem}.csv",
                           "{stem}_excel.xlsx", "{stem}_stages.xlsx",
                           "{stem}_hypnogram.csv",
                           "{stem}*.xlsx", "{stem}*.xls", "{stem}*.csv",
-                          "{participant}*.xlsx", "{participant}*.csv"],
+                          # participant+night without the visit token - the documented
+                          # fallback when the strict triple misses (~9 of 242 files)
+                          "{participant}*N{night}*.xls*",
+                          "{participant}*N{night}*.csv"],
         "search_dirs": [],
         "search_input_root": True,
         "strict_pairing": True,
@@ -149,7 +166,24 @@ DEFAULTS: Dict[str, Any] = {
     },
     "trajectory": {
         "enabled": True,
-        "stage_variables": ["z_pib", "z_tau", "PACC", "cdrglob"],
+        # PRIMARY: the directional predictions from Ranasinghe et al. 2025, expressed
+        # in THIS pipeline's units. expect_exponent "-" means the exponent should go
+        # DOWN as the marker goes up (flatter slope = more excitable).
+        "markers": [
+            {"column": "z_pib", "label": "Amyloid (PiB)", "expect_exponent": "-"},
+            {"column": "z_tau", "label": "Tau (flortaucipir)", "expect_exponent": "-"},
+            {"column": "FDG", "label": "FDG metabolism (lower = more hypometabolic)",
+             "expect_exponent": "+"},
+            {"column": "MMSE", "label": "MMSE (lower = worse)", "expect_exponent": "+"},
+            {"column": "PACC", "label": "PACC cognition (lower = worse)",
+             "expect_exponent": "+"},
+            {"column": "cdrglob", "label": "CDR global (higher = worse)",
+             "expect_exponent": "-"},
+        ],
+        "group_comparison": {"enabled": True, "column": "cdr_bin"},
+        "cognition_quartiles": {"enabled": True, "column": "MMSE"},
+        # EXPLORATORY: the biphasic question, on the ordered disease-STAGE axis.
+        "biphasic": {"enabled": True},
         "clinical_stage": {
             "enabled": True,
             "amyloid_column": "z_pib",

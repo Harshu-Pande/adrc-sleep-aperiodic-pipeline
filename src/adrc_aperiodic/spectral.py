@@ -137,6 +137,13 @@ def fit_fooof(freqs: np.ndarray, psd: np.ndarray, freq_range: Sequence[float],
 
     metrics = dict(
         aperiodic_exponent=round(float(exponent), 6),
+        # The SAME quantity in the convention the MEG/EEG excitability literature uses.
+        # FOOOF reports a non-negative EXPONENT chi (power ~ 1/f^chi): higher = steeper.
+        # Papers such as Ranasinghe et al. 2025 report the regression SLOPE on log-log
+        # axes, which is negative (-chi): "a flatter slope, indexed by a higher numerical
+        # value". Same number, opposite direction of reading - so both are written out
+        # and nobody has to negate anything in their head.
+        aperiodic_slope=round(-float(exponent), 6),
         aperiodic_offset=round(float(offset), 6),
         r_squared=round(float(r_squared), 6),
         fit_error=round(float(error), 6),

@@ -230,21 +230,121 @@ If `spread` matches the full-night value but `first` does not, the difference wa
 the sleep came from, not **how much** of it there was. That distinction decides whether a
 shortened protocol is viable.
 
-## 1.11 The biphasic hypothesis, and how it is tested
+## 1.11 The exponent and Alzheimer's pathology
+
+### The reference finding
+
+> Ranasinghe, K. G., et al. (2025). *Aperiodic neural activity reflects excitation-inhibition
+> imbalance and is associated with Alzheimer's disease pathophysiology.* **Nature
+> Communications** 16:7957.
+
+Resting MEG in **82 biomarker-positive early-stage AD patients** (CDR 0.5–1). The aperiodic
+slope over 15–50 Hz was treated as an index of **neural excitability**, and it tracked the
+disease in a single consistent direction:
+
+| More of this | Slope becomes | Excitability |
+|---|---|---|
+| Amyloid (PiB) | flatter | higher |
+| Tau (flortaucipir) | flatter | higher |
+| Hypometabolism (lower FDG) | flatter | higher |
+| Worse cognition (lower MMSE) | flatter | higher |
+
+The AD group was flatter than controls, and the worst MMSE quartile was flatter than the
+rest. **Every association is monotone.** That is not a modelling choice — it follows from
+the cohort: all 82 patients were early stage, so only the first limb of any two-phase model
+was ever sampled. A U-shape could not have appeared in that data even if one exists.
+
+### The sign convention — the single easiest thing here to get wrong
+
+| | this pipeline | Ranasinghe et al. |
+|---|---|---|
+| quantity reported | FOOOF **exponent** χ | regression **slope** = −χ |
+| sign | always **non-negative** | always negative |
+| a **higher** value means | **steeper** → *less* excitable | flatter → *more* excitable |
+| a **lower** value means | **flatter** → *more* excitable | steeper → *less* excitable |
+
+So the paper's headline, translated into this pipeline's numbers, is:
+
+> **more amyloid → LOWER exponent.**
+
+Every marker in `config.yaml` carries an explicit `expect_exponent` in *our* units, and
+every output writes both `{stage}_exponent` and `{stage}_slope`. A reader should never have
+to infer which convention a number is in.
+
+### What the pipeline tests, and what counts as a replication
+
+Per sleep stage, per marker, adjusted for age, sex and education, on **one row per
+participant** (a person's nights and visits are averaged first, so nobody counts twice):
+
+1. the covariate-adjusted association, corrected across every combination tested;
+2. whether the **observed direction matches the predicted one**.
+
+Both are required. A highly significant effect in the *wrong* direction is evidence
+*against* the paper, not for it — so `significant_and_predicted` is its own column, and the
+report's headline is `replicated_in` rather than a count of small p-values.
+
+The paper's two group analyses are reproduced as well: impaired vs unimpaired (their
+Fig 2I), and exponent by cognition quartile (Fig 2J/K). MMSE quartiles are cut on **rank**,
+because MMSE piles up at 30 in an ADRC cohort and cutting on the raw values collapses the
+split; when more than half the values are tied, the row says so.
+
+### Why the band is 1–40 Hz here and 15–50 Hz there
+
+The paper fits 15–50 Hz, deliberately above the alpha and beta peaks. This pipeline's
+primary band is **1–40 Hz** — the band the sleep aperiodic literature uses, and the one
+that captures the slow-wave-rich structure that makes sleep worth recording in the first
+place. Every spectrum is also fitted in a configurable **sensitivity band**, so whether a
+conclusion depends on the band is a number in `stats_band_sensitivity.csv` rather than an
+open question. Fitting 15–50 Hz as the sensitivity band is the direct comparison to the
+paper, and is one line of config.
+
+## 1.11b Exploratory: is the relationship biphasic?
 
 **The claim.** In Alzheimer's disease the aperiodic exponent is *biphasic*: **flatter**
-(lower — a shift toward excitation, network hyperexcitability) early in the disease, and
-**steeper** (higher — hypoexcitability) later. Plotted against disease severity, a U.
+(lower — a shift toward excitation, hyperexcitability) early in the disease, and **steeper**
+(higher — hypoexcitability) later. Plotted against disease severity, a U.
 
-This is the study's reason for existing, and it is a **non-monotonic** claim, which makes
-it far easier to confirm by accident than "goes up" or "goes down".
+This goes **beyond** the reference paper, which is monotone throughout. It is treated as
+exploratory and reported after the primary analysis, never as the headline. It is also a
+**non-monotonic** claim, which makes it far easier to confirm by accident than "goes up" or
+"goes down" — so three separate protections apply.
 
-### Why the obvious test is invalid
+### First: can this cohort even see two phases?
 
-The reflex is to regress the exponent on disease stage plus a squared term and read off the
-quadratic p-value. That test does not do what people think it does. A significant quadratic
-term is routine for relationships that are genuinely **monotone** and merely flatten off at
-one end, so it cannot separate *"rises then falls"* from *"rises then stops rising"*.
+A two-phase trajectory needs participants at **both** ends of the disease course. An ADRC
+sleep cohort is usually dominated by cognitively normal and early-MCI participants —
+exactly like Ranasinghe's cohort — in which case only one limb exists in the data and no
+test can find a reversal that was never sampled.
+
+`stage_coverage` runs **before** the biphasic test and prints one of three verdicts:
+
+| Verdict | What a null result then means |
+|---|---|
+| `cannot address a two-phase model` | **Nothing.** Fewer than three disease stages have ≥5 participants. Not evidence against the hypothesis |
+| `weak for a two-phase model` | Mostly the early limb; a monotone relationship is what you'd expect |
+| `can address a two-phase model` | Both limbs represented; the test is informative either way |
+
+Stating this up front is the difference between an honest null and a null that gets written
+up as a refutation.
+
+### Second: the axis is disease STAGE, not amyloid
+
+Amyloid rises early and then **plateaus**. It separates preclinical from normal well, and
+then stops discriminating: a high-amyloid participant may be preclinical or demented. It
+therefore does not order people along the disease course, and a U-shape in amyloid would
+not be evidence for a two-phase trajectory.
+
+The axis is the ordered clinical staging instead — CN amyloid-negative → preclinical (CN
+amyloid-positive) → MCI (CDR 0.5) → dementia (CDR 1+). Amyloid positivity splits the
+cognitively normal group on purpose: "early in the disease" means *biomarker-positive but
+still unimpaired*, and a CDR alone cannot identify that group.
+
+### Third: the obvious statistical test is invalid
+
+The reflex is to regress the exponent on stage plus a squared term and read the quadratic
+p-value. That test does not do what people think. A significant quadratic term is routine
+for relationships that are genuinely **monotone** and merely flatten off at one end, so it
+cannot separate *"rises then falls"* from *"rises then stops rising"*.
 
 > Simonsohn, U. (2018). *Two lines: a valid alternative to the invalid testing of U-shaped
 > relationships.* **Advances in Methods and Practices in Psychological Science** 1:538–555.
@@ -253,9 +353,7 @@ The test suite demonstrates the failure directly: a log curve — strictly monot
 a quadratic p-value below 0.01, and `test_two_lines_rejects_a_monotone_curve` asserts the
 pipeline still refuses to call it biphasic.
 
-### What is required instead
-
-A relationship is reported as biphasic only when **all three** hold:
+A reversal is reported only when **all three** hold:
 
 | Requirement | Why |
 |---|---|
@@ -265,41 +363,22 @@ A relationship is reported as biphasic only when **all three** hold:
 
 The break point is chosen by Simonsohn's **Robin Hood** procedure: start where a quadratic
 fit turns over, then move the break toward the segment with the weaker evidence, so the
-flatter side gets the observations it needs to be tested fairly. The quadratic model is
-still fitted and reported — readers expect it — and compared to the linear model by AIC, so
-"the curve beats a straight line" is a number rather than an impression.
+flatter side gets the observations it needs to be tested fairly.
 
-### The disease axes
-
-| Axis | What it is | Why |
-|---|---|---|
-| `z_pib` | amyloid PET, z-scored vs controls | The **earliest** marker, so the natural axis for an "early in the disease" claim |
-| `z_tau` | tau PET | A later marker; a turning point here should sit further along than for amyloid |
-| `PACC` | cognitive composite (lower = worse) | The clinical end of the continuum |
-| `cdrglob` | global CDR | Coarse, but the one clinicians read |
-
-Plus an **ordered clinical staging** — CN amyloid-negative → preclinical (CN
-amyloid-positive) → MCI (CDR 0.5) → dementia (CDR 1+) — which is how most readers of an AD
-paper will want to see it. Amyloid positivity splits the cognitively normal group on
-purpose: "early in the disease" means *biomarker-positive but still unimpaired*, and a CDR
-alone cannot identify that group. Two contrasts are reported across the ordering: a
-**linear trend** (what a simple "gets worse" hypothesis predicts) and a **quadratic
-contrast** (what biphasic predicts). Reporting both is the point.
-
-### Confounds that would manufacture this result
+### Confounds that would manufacture either result
 
 - **Age.** The exponent flattens with normal aging (Voytek et al. 2015), and AD severity
   rises with age. Age, sex and education are covariates in every model — without age
-  adjustment the "flatter early" half is partly an age effect wearing a costume.
+  adjustment the "flatter with pathology" result is partly an age effect wearing a costume.
 - **Muscle artifact.** EMG flattens the slope (§1.7). If artifact burden differs by disease
   stage — and it plausibly does, since impaired participants sleep worse — that alone
   produces a stage-dependent exponent. Check `{STAGE}_pct_epochs_kept` against disease
   stage before believing anything here.
-- **Multiplicity.** Five sleep stages × four axes is twenty tests. Quadratic p-values are
-  corrected across all of them, and the number tested is reported.
+- **Multiplicity.** Five sleep stages × six markers is thirty tests. All are corrected
+  together, and the number tested is reported.
 - **Cross-sectional design.** A biphasic *trajectory* is a within-person claim; a
   cross-sectional cohort approximates it by comparing different people at different stages,
-  which also carries survivor and referral bias.
+  which also carries survivor and referral bias. Ranasinghe's design has the same limit.
 
 ## 1.12 Linking the EEG to the ADRC participant data
 

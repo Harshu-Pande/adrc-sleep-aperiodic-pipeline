@@ -135,9 +135,19 @@ def preflight(cfg: Config, input_files: Optional[Iterable[Path]] = None,
         meta: FileMetadata = resolver.resolve(path)
         row: Dict[str, Any] = dict(
             recording=path.name, folder=str(path.parent), subject_id=meta.subject_id,
-            participant=meta.participant, night=meta.night)
+            participant=meta.participant, visit=meta.visit, night=meta.night,
+            identity_flags=";".join(meta.flags))
         problems: List[str] = []
         status = OK
+        # Identity flags are never fatal - the guide's rule is "flag, never silently
+        # drop". But only the ones that could put data on the WRONG participant or night
+        # are worth a warning; a missing visit token in an otherwise clean filename is
+        # recorded in identity_flags and left alone.
+        for f in meta.flags:
+            if f.startswith(("night_ambiguous", "night_missing", "participant_unparsed",
+                             "duplicate_identity")):
+                problems.append(f"identity: {f}")
+                status = WARN
 
         try:
             hdr = _edf_header(path)
@@ -158,7 +168,8 @@ def preflight(cfg: Config, input_files: Optional[Iterable[Path]] = None,
 
         # -- pairing --
         pair = find_hypnogram_file(path, meta.participant, cfg,
-                                   explicit=meta.hypnogram_path or None)
+                                   explicit=meta.hypnogram_path or None,
+                                   night=meta.night, visit=meta.visit)
         embedded = len(hdr["embedded_labels"]) > 0 and source in {"auto", "embedded"}
         row["scoring_file"] = pair.path.name if pair.path else ""
         row["scoring_folder"] = str(pair.path.parent) if pair.path else ""
@@ -221,7 +232,8 @@ def preflight(cfg: Config, input_files: Optional[Iterable[Path]] = None,
         rows.append(row)
 
     df = pd.DataFrame(rows)
-    lead = ["status", "recording", "participant", "night", "analysis_channel", "duration_h",
+    lead = ["status", "recording", "participant", "visit", "night", "identity_flags",
+            "analysis_channel", "duration_h",
             "start_clock", "scoring_file", "scored_rows", "scoring_first_clock",
             "median_step_sec", "scoring_offset_min", "scoring_covers_pct",
             "scored_analysable_epochs", "unknown_labels", "problems"]

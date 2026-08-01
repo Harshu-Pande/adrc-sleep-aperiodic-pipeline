@@ -185,6 +185,9 @@ def long_stage_table(master: pd.DataFrame, stage_order: Sequence[str],
                 subject_id=rec.get("subject_id", ""), participant=rec.get("participant", ""),
                 night=str(rec.get("night", "")), stage=stage,
                 exponent=float(exp),
+                # -exponent: the literature's convention, so a result can be read
+                # against Ranasinghe et al. without mentally negating it.
+                slope=-float(exp),
                 offset=pd.to_numeric(rec.get(f"{stage}_offset"), errors="coerce"),
                 r_squared=pd.to_numeric(rec.get(f"{stage}_r2"), errors="coerce"),
                 alt_exponent=pd.to_numeric(rec.get(f"{stage}_alt_exponent"), errors="coerce"),

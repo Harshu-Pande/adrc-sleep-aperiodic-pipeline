@@ -324,6 +324,7 @@ def write_hypnogram(path: Path, stages: Sequence[str], start: datetime,
 # cohort
 # ---------------------------------------------------------------------------
 def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7.0,
+                   visit: int = 1,
                    sfreq: float = 128.0, epoch_sec: float = 30.0, seed: int = 0,
                    scoring_suffix: str = "_EpochReport.xlsx", label_style: str = "aasm",
                    channel: str = DEFAULT_CHANNEL,
@@ -347,7 +348,8 @@ def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7
     day = date or datetime(2026, 3, 14)
     start = datetime(day.year, day.month, day.day, hh, mm, ss)
 
-    stem = stem or f"{participant}_N{night}"
+    # Real ADRC recordings are named SP###_V#_N# - the identity TRIPLE.
+    stem = stem or f"{participant}_V{visit}_N{night}"
     edf_path = out_dir / f"{stem}.edf"
     scoring_path = out_dir / f"{stem}{scoring_suffix}"
     write_edf(edf_path, signal, sfreq, channel, start,
@@ -389,23 +391,36 @@ def generate_cohort(out_dir: str | Path, n_participants: int = 3, nights: int = 
 
 def generate_adrc_cohort(out_dir: str | Path, n_participants: int = 40,
                          hours: float = 1.5, sfreq: float = 128.0, seed: int = 0,
-                         biphasic_amplitude: float = 0.45,
-                         biphasic_stage: str = "N2") -> Path:
-    """A synthetic ADRC-style study with a KNOWN biphasic exponent-vs-amyloid relationship.
+                         marker_beta: float = -0.12,
+                         biphasic_amplitude: float = 0.0,
+                         late_stage_fraction: float = 0.25,
+                         effect_stage: str = "N2") -> Path:
+    """A synthetic ADRC-style study with a KNOWN exponent-vs-pathology relationship.
 
     Writes what the real study has, in the real shapes:
 
-    * ``edf/SP###_N1.edf`` + ``scoring/SP###_N1_EpochReport.xlsx`` per participant;
+    * ``edf/SP###_V1_N1.edf`` + ``scoring/SP###_V1_N1_EpochReport.xlsx`` per participant;
     * ``sleep_IDs.csv`` - the dem_sid / redcap_event_name / mapid crosswalk;
     * ``ADRC_eeg.csv`` - the cohort table the adrceeg R package produces, with the same
       column names (ID, mri_date, visitage, SEX, EDUC, cdrglob, cdr_bin, apoe*, z_pib,
-      z_tau, z_cort_sig, z_hippvol, PACC).
+      z_tau, z_cort_sig, z_hippvol, PACC) plus MMSE and FDG.
 
-    The planted truth: the ``biphasic_stage`` exponent follows a **U** in amyloid -
-    lowest (flattest) at intermediate amyloid, higher at both ends - so the trajectory
-    analysis can be checked against an answer that was actually put into the signals
-    rather than against noise. ``biphasic_amplitude = 0`` plants a flat relationship
-    instead, which is the negative control.
+    Two plantable truths, because the pipeline makes two different claims:
+
+    ``marker_beta`` plants the PAPER'S effect - a monotone relationship between amyloid
+    and the exponent in ``effect_stage``. A **negative** beta is the paper's direction:
+    more amyloid, LOWER exponent, i.e. a flatter slope and more excitability. This is what
+    the primary directional tests have to recover, in the right stage and the right sign.
+
+    ``biphasic_amplitude`` plants the EXPLORATORY effect - a U across the ordered clinical
+    stage, lowest (flattest) in the middle of the disease course. It is planted on
+    clinical stage rather than amyloid for the same reason the test runs on clinical stage:
+    amyloid plateaus, so it does not order people along the disease course. Setting it
+    non-zero also forces ``late_stage_fraction`` participants into MCI/dementia, since a
+    cohort with nobody at the late end cannot show the second limb at all - and the
+    pipeline is supposed to say so rather than quietly return a null.
+
+    Both default-off/monotone, so the ordinary fixture is the realistic case.
     """
     out_dir = Path(out_dir)
     edf_dir = out_dir / "edf"
@@ -414,21 +429,39 @@ def generate_adrc_cohort(out_dir: str | Path, n_participants: int = 40,
     scoring_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
 
+    # clinical stage ranks 0..3 = CN A-, preclinical, MCI, dementia
+    if biphasic_amplitude:
+        n_late = max(2, int(round(n_participants * late_stage_fraction)))
+        ranks = ([2] * n_late + [3] * n_late
+                 + [0] * ((n_participants - 2 * n_late + 1) // 2)
+                 + [1] * ((n_participants - 2 * n_late) // 2))
+        ranks = (ranks + [0] * n_participants)[:n_participants]
+        rng.shuffle(ranks)
+    else:
+        ranks = [int(rng.choice([0, 1, 2], p=[.45, .35, .20])) for _ in range(n_participants)]
+
     sleep_rows, adrc_rows = [], []
     for i in range(1, n_participants + 1):
         sid = i                                     # dem_sid
         mapid = f"{90000 + i * 7:05d}"              # 5-digit ADRC id
-        amyloid = float(rng.uniform(-1.0, 4.0))     # z_pib: the disease axis
+        rank = ranks[i - 1]
 
-        # THE PLANTED TRUTH: a U in amyloid, minimum at z = 1.5
-        offset = biphasic_amplitude * ((amyloid - 1.5) ** 2 / 6.25 - 0.5)
-        offsets = {biphasic_stage: offset}
+        # amyloid: negative in CN A-, positive and plateauing thereafter (as in life)
+        amyloid = (float(rng.uniform(-1.5, 0.6)) if rank == 0
+                   else float(rng.uniform(1.2, 4.0)))
+        cdr = {0: 0.0, 1: 0.0, 2: 0.5, 3: 1.0}[rank]
+
+        offset = marker_beta * amyloid
+        if biphasic_amplitude:
+            # U across stage rank, minimum (flattest) at rank 1.5
+            offset += biphasic_amplitude * ((rank - 1.5) ** 2 / 2.25 - 0.5)
+        offsets = {effect_stage: offset}
 
         # sleep study date, and an imaging visit a few months either side of it
         sleep_day = datetime(2024, 1, 1) + timedelta(days=int(rng.integers(0, 700)))
         mri_day = sleep_day + timedelta(days=int(rng.integers(-200, 200)))
 
-        stem = f"SP{sid:03d}_N1"
+        stem = f"SP{sid:03d}_V1_N1"
         make_recording(edf_dir, f"SP{sid:03d}", 1, hours=hours, sfreq=sfreq,
                        seed=seed * 977 + i, exponent_offsets=offsets,
                        stem=stem, date=sleep_day)
@@ -438,7 +471,6 @@ def generate_adrc_cohort(out_dir: str | Path, n_participants: int = 40,
 
         sleep_rows.append(dict(dem_sid=sid, redcap_event_name="baseline_arm_1", mapid=mapid))
 
-        cdr = 0.0 if amyloid < 2.2 else float(rng.choice([0.0, 0.5, 1.0], p=[.3, .5, .2]))
         adrc_rows.append(dict(
             ID=mapid, mri_date=mri_day.strftime("%m/%d/%Y"), visit=1, visit_num=1,
             max_visit=1, EDUC=int(rng.integers(10, 21)),
@@ -448,10 +480,12 @@ def generate_adrc_cohort(out_dir: str | Path, n_participants: int = 40,
             apoe=str(rng.choice(["33", "34", "23", "44"])),
             apoe_bin=int(rng.random() < 0.35), apoe_e4_count=int(rng.integers(0, 3)),
             z_pib=round(amyloid, 4),
-            z_tau=round(float(amyloid * 0.6 + rng.normal(0, 0.6)), 4),
+            z_tau=round(float(amyloid * 0.6 + rank * 0.4 + rng.normal(0, 0.5)), 4),
             z_cort_sig=round(float(-amyloid * 0.4 + rng.normal(0, 0.8)), 4),
             z_hippvol=round(float(-amyloid * 0.3 + rng.normal(0, 0.8)), 4),
-            PACC=round(float(-amyloid * 0.5 + rng.normal(0, 0.7)), 4),
+            FDG=round(float(2.0 - rank * 0.25 + rng.normal(0, 0.12)), 4),
+            MMSE=int(np.clip(30 - rank * 2.5 + rng.normal(0, 1.2), 12, 30)),
+            PACC=round(float(-rank * 0.7 + rng.normal(0, 0.6)), 4),
         ))
 
     pd.DataFrame(sleep_rows).to_csv(out_dir / "sleep_IDs.csv", index=False)

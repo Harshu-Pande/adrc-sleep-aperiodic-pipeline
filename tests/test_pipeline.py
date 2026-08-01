@@ -80,10 +80,60 @@ def test_non_eeg_channels_are_retyped():
 # metadata
 # ---------------------------------------------------------------------------
 def test_metadata_from_filename(base_cfg, tmp_path):
-    m = MetadataResolver(base_cfg).resolve(tmp_path / "SP012_N2.edf")
-    assert m.participant == "SP012"
-    assert m.night == "2"
-    assert m.subject_id == "SP012_N2"
+    m = MetadataResolver(base_cfg).resolve(tmp_path / "SP012_V1_N2.edf")
+    assert (m.participant, m.visit, m.night) == ("SP012", "1", "2")
+    assert m.subject_id == "SP012_V1_N2"
+
+
+def test_identity_is_a_triple_not_a_pair(base_cfg, tmp_path):
+    """SP064, SP180 and SP262 came back for a SECOND visit. Keying on
+    participant+night alone would merge two different studies of the same person."""
+    r = MetadataResolver(base_cfg)
+    a = r.resolve(tmp_path / "SP064_A1" / "SP064_V1_N1.edf")
+    b = r.resolve(tmp_path / "SP064_A2" / "SP064_V2_N1.edf")
+    assert a.subject_id == "SP064_V1_N1"
+    assert b.subject_id == "SP064_V2_N1"
+    assert a.subject_id != b.subject_id
+    assert "duplicate_identity" not in a.flags + b.flags
+
+
+@pytest.mark.parametrize("name,expect,flag", [
+    ("SP064_V1_N1.edf", ("SP064", "1", "1"), None),          # the standard form
+    ("SP029_N3.edf", ("SP029", "2", "3"), "visit_from_folder"),   # no V# -> folder
+    ("sp110a_v2_n1.edf", ("SP110", "2", "1"), None),         # all lowercase
+    ("SP037N3.edf", ("SP037", "2", "3"), None),              # no separators at all
+    ("SP029_N2_N4.edf", ("SP029", "2", "2"), "night_ambiguous"),  # the known typo
+])
+def test_metadata_survives_the_real_naming_chaos(base_cfg, tmp_path, name, expect, flag):
+    """Every variant the dataset's extraction guide documents. Nothing may be dropped."""
+    path = tmp_path / "SP029_A2" / name       # folder supplies the A#/V# fallback
+    m = MetadataResolver(base_cfg).resolve(path)
+    if name.startswith("SP029"):
+        assert (m.participant, m.visit, m.night) == expect, m.flags
+    else:
+        assert (m.participant, m.night) == (expect[0], expect[2]), m.flags
+    if flag:
+        assert any(f.startswith(flag) for f in m.flags), m.flags
+
+
+def test_persyst_export_gets_its_identity_from_the_folder(base_cfg, tmp_path):
+    """A raw Persyst export carries no id in its own filename - but it always sits
+    inside an SP###_A# folder, so that is the fallback rather than a failure."""
+    path = tmp_path / "SP262_A1" / "SP262_A1_EDF" / "x" / "20181129_091350_0001_Export.edf"
+    m = MetadataResolver(base_cfg).resolve(path)
+    assert m.participant == "SP262"
+    assert "participant_from_folder" in m.flags
+    assert "night_missing" in m.flags       # flagged for a human, never guessed
+
+
+def test_persyst_sidecars_are_never_treated_as_recordings(tmp_path):
+    """8-10 sidecar files travel with every .edf in the raw folder."""
+    from adrc_aperiodic.batch import find_recordings
+    (tmp_path / "SP001_V1_N1.edf").write_bytes(b"0" * 16)
+    for ext in [".pshsc", ".pspnt", ".psepc", ".psevlog", ".stp", ".xmtg", ".sao2"]:
+        (tmp_path / f"SP001_V1_N1{ext}").write_bytes(b"0" * 16)
+    files = find_recordings(tmp_path, "*", recursive=True)
+    assert [f.name for f in files] == ["SP001_V1_N1.edf"]
 
 
 def test_metadata_manifest_override(base_cfg, tmp_path):
@@ -120,7 +170,7 @@ def test_hypnogram_finds_and_aligns(base_cfg, one_night):
     mixed datetime.time / datetime cells, and a night that crosses midnight."""
     pair = find_hypnogram_file(one_night["edf"], "SP001", base_cfg)
     assert pair, pair.note
-    assert pair.path.name == "SP001_N1_EpochReport.xlsx"
+    assert pair.path.name == "SP001_V1_N1_EpochReport.xlsx"
     assert not pair.ambiguous
     stages, times, n = read_scoring_table(pair.path, base_cfg)
     assert n == len(one_night["stages"])
@@ -159,13 +209,13 @@ def test_lights_and_movement_are_never_analysed(base_cfg, one_night):
 def test_scoring_never_paired_to_the_wrong_night(base_cfg, tmp_path):
     """The failure that would silently ruin a whole study: handing SP001_N2's scoring
     to SP001_N1. A candidate owned by a different recording must be rejected."""
-    for stem in ["SP001_N1", "SP001_N2"]:
+    for stem in ["SP001_V1_N1", "SP001_V1_N2", "SP001_V2_N1"]:
         (tmp_path / f"{stem}.edf").write_bytes(b"0" * 16)
         (tmp_path / f"{stem}_EpochReport.xlsx").write_bytes(b"0" * 16)
     base_cfg.data["io"]["input_dir"] = str(tmp_path)
     clear_pairing_cache()
 
-    for stem in ["SP001_N1", "SP001_N2"]:
+    for stem in ["SP001_V1_N1", "SP001_V1_N2", "SP001_V2_N1"]:
         pair = find_hypnogram_file(tmp_path / f"{stem}.edf", "SP001", base_cfg)
         assert pair.path.name == f"{stem}_EpochReport.xlsx", (stem, pair.note)
         assert not pair.ambiguous
@@ -175,21 +225,21 @@ def test_scoring_found_in_a_separate_folder(base_cfg, tmp_path):
     """The 'dump the EDFs in one folder and the spreadsheets in another' layout."""
     (tmp_path / "edf").mkdir()
     (tmp_path / "scoring").mkdir()
-    (tmp_path / "edf" / "SP007_N1.edf").write_bytes(b"0" * 16)
-    target = tmp_path / "scoring" / "SP007_N1_EpochReport.xlsx"
+    (tmp_path / "edf" / "SP007_V1_N1.edf").write_bytes(b"0" * 16)
+    target = tmp_path / "scoring" / "SP007_V1_N1_EpochReport.xlsx"
     target.write_bytes(b"0" * 16)
     base_cfg.data["io"]["input_dir"] = str(tmp_path)
     clear_pairing_cache()
 
-    pair = find_hypnogram_file(tmp_path / "edf" / "SP007_N1.edf", "SP007", base_cfg)
+    pair = find_hypnogram_file(tmp_path / "edf" / "SP007_V1_N1.edf", "SP007", base_cfg)
     assert pair.path == target, pair.note
 
 
 def test_unpaired_recording_is_reported(base_cfg, tmp_path):
-    (tmp_path / "SP009_N1.edf").write_bytes(b"0" * 16)
+    (tmp_path / "SP009_V1_N1.edf").write_bytes(b"0" * 16)
     base_cfg.data["io"]["input_dir"] = str(tmp_path)
     clear_pairing_cache()
-    pair = find_hypnogram_file(tmp_path / "SP009_N1.edf", "SP009", base_cfg)
+    pair = find_hypnogram_file(tmp_path / "SP009_V1_N1.edf", "SP009", base_cfg)
     assert not pair
     assert "matched" in pair.note or "nothing" in pair.note
 
@@ -384,11 +434,11 @@ def test_preflight_flags_a_missing_scoring_file(base_cfg, cohort_dir, tmp_path):
     from adrc_aperiodic.preflight import FAIL, preflight
     work = tmp_path / "cohort"
     shutil.copytree(cohort_dir, work)
-    (work / "SP002_N1_EpochReport.xlsx").unlink()
+    (work / "SP002_V1_N1_EpochReport.xlsx").unlink()
     base_cfg.data["io"]["input_dir"] = str(work)
 
     df = preflight(base_cfg)
-    row = df[df["recording"] == "SP002_N1.edf"].iloc[0]
+    row = df[df["recording"] == "SP002_V1_N1.edf"].iloc[0]
     assert row["status"] == FAIL
     assert row["scoring_file"] == ""
     assert "no scoring file" in row["problems"]
@@ -399,7 +449,7 @@ def test_batch_refuses_to_start_when_a_night_is_unpaired(full_cfg, cohort_dir, t
     import shutil
     work = tmp_path / "cohort"
     shutil.copytree(cohort_dir, work)
-    (work / "SP003_N1_EpochReport.xlsx").unlink()
+    (work / "SP003_V1_N1_EpochReport.xlsx").unlink()
     full_cfg.data["io"]["input_dir"] = str(work)
     assert full_cfg.get("hypnogram", "strict_pairing") is True
     with pytest.raises(FileNotFoundError, match="no sleep-scoring file"):

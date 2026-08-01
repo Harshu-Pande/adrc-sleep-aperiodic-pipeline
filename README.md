@@ -102,34 +102,67 @@ publication figures, statistics CSVs, and a single **`cohort_report.html`** answ
 - **Does the exponent differ by sleep stage?** — participant-level repeated-measures test
 - **Does it drift across the night?** — per-night slopes and an early/middle/late contrast
 - **How much sleep is enough?** — split-half reliability and settling points vs duration
-- **Does it track Alzheimer's biomarkers and cognition?** — joined on participant id
-- **Is the relationship biphasic?** — the study's central hypothesis, tested properly
+- **Does the exponent track Alzheimer's pathology?** — amyloid, tau, FDG, MMSE, CDR, each
+  with the direction the reference paper predicts
+- **Is the relationship biphasic?** — exploratory, with a cohort-coverage check first
 - **Does the answer depend on the fit band?** — a second band fitted on every spectrum
 
 ---
 
-## The biphasic hypothesis
+## The science this is built around
 
-The overarching claim this study exists to test: **in Alzheimer's disease the aperiodic
-exponent is biphasic** — *flatter* (more excitable) early in the disease, *steeper*
-(hypoexcitable) later. Against disease severity that is a U shape, not a straight line.
+The reference is **Ranasinghe et al. 2025** ([*Nature Communications*
+16:7957](https://doi.org/10.1038/s41467-025-63424-z)): resting MEG in 82
+biomarker-positive early-stage AD patients, where the aperiodic slope tracked **amyloid,
+tau, hypometabolism and cognition** in one consistent direction — more pathology, **flatter
+slope**, more neural excitability. Every association in that paper is monotone, and could
+only have been: all 82 patients were early stage (CDR 0.5–1), so only the first limb of any
+two-phase model was ever sampled.
 
-A non-monotonic claim is far easier to confirm by accident than a monotone one, so the
-pipeline does not accept the usual test. Adding a squared term and checking its p-value is
-**invalid** here: it is frequently significant for data that is genuinely monotone and just
-flattens off at one end ([Simonsohn 2018](https://doi.org/10.1177/2515245918805755)). A
-relationship is only reported as biphasic when **three** things hold:
+This pipeline asks whether the same relationships hold in **overnight sleep EEG**, per
+sleep stage.
 
-1. the **two-lines test** finds two individually significant slopes,
-2. of **opposite sign**,
-3. with a **turning point inside the data** whose bootstrap CI is narrower than half the
-   observed range.
+### The sign convention — read this before interpreting any output
+
+| | this pipeline | the paper |
+|---|---|---|
+| reports | FOOOF **exponent** χ (non-negative) | regression **slope** = −χ (negative) |
+| **higher** value = | **steeper** → *less* excitable | flatter → *more* excitable |
+
+So the paper's *"more amyloid → more excitability"* is, in these outputs,
+**"more amyloid → LOWER exponent"**. Every marker carries an explicit predicted direction
+in *our* units, both `exponent` and `slope` are written to every file, and the report
+states the convention rather than leaving it to the reader.
+
+**A replication is a direction, not a p-value.** `significant_and_predicted` is its own
+column: an effect that survives correction but points the wrong way is evidence *against*
+the paper, and the report says so.
+
+## The biphasic hypothesis (exploratory)
+
+Beyond the paper: the idea that the exponent is **flatter early** in the disease and
+**steeper later** — a U against disease severity. It is reported after the primary
+analysis, never as the headline, with three protections:
+
+1. **A cohort-coverage check runs first.** A two-phase trajectory needs people at both ends
+   of the disease course. If the cohort is mostly cognitively normal and early MCI — as an
+   ADRC sleep cohort usually is — the report says *"cannot address a two-phase model"*, so
+   a null result is never mistaken for a refutation.
+2. **The axis is disease stage, not amyloid.** Amyloid rises early and then plateaus, so it
+   does not order people along the disease course; a U in amyloid would not be evidence of
+   a two-phase trajectory.
+3. **The quadratic p-value is not accepted as the test.** It is frequently significant for
+   genuinely monotone data that merely flattens off at one end
+   ([Simonsohn 2018](https://doi.org/10.1177/2515245918805755)). A reversal is reported
+   only when the **two-lines test** finds two individually significant slopes of **opposite
+   sign**, with a **turning point inside the data** whose bootstrap CI is narrower than
+   half the observed range.
 
 All of it per sleep stage, adjusted for age, sex and education — age especially, because
-the exponent flattens with normal aging, which on its own would manufacture the "flatter
-early" half of the hypothesis. The synthetic test suite plants a known U in the signals and
-asserts the pipeline finds it in the stage it was planted in, finds nothing in the stage it
-wasn't, and **rejects a monotone curve whose quadratic term is wildly significant**.
+the exponent flattens with normal aging *and* AD severity rises with age. The synthetic
+test suite plants a known effect in the signals and asserts the pipeline recovers it in the
+right stage **with the right sign**, finds nothing in the stage it wasn't planted in, and
+**rejects a monotone curve whose quadratic term is wildly significant**.
 
 ---
 

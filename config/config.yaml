@@ -33,35 +33,61 @@ io:
   output_dir: "outputs"
 
 # -----------------------------------------------------------------------------
-# METADATA  -  how the pipeline learns each file's participant and night.
+# METADATA  -  how the pipeline learns each recording's identity.
 #
-# It first tries to READ these from the filename using the regular-expression
-# patterns below, then, if a manifest.csv is provided, the manifest OVERRIDES /
-# fills in anything. This makes it robust to future naming changes: if someone
-# renames files, you only edit the patterns here (or drop in a manifest) - never
-# the code.
+# *** IDENTITY IS A TRIPLE: (participant, visit, night). ***
 #
-# The participant id is ALSO the join key to the ADRC biomarker/cognition table
-# (see stats.participants_csv), so getting it right matters.
+# The Knight ADRC sleep dataset nests four levels deep - participant / visit /
+# night / recording - and a few participants came back for a SECOND visit
+# (SP064 A1+A2, SP180 A3+A4, SP262 A1+A2). Keying on participant+night alone would
+# silently merge two different studies of the same person, so the visit is always
+# part of the id: SP064_V1_N1.
+#
+# The raw folder's naming is inconsistent (different technicians over several
+# years), so nothing is matched by exact string - the TOKENS carry the meaning:
+#
+#   SP###   participant, 100% reliable. Looked for in the FILENAME first, then in
+#           the enclosing path (raw Persyst exports carry no id in their own name).
+#   N#      night, case-insensitive, with or without a separator (SP###N3.edf).
+#   V#      visit, from the filename (ground truth); if absent, the A#/V# on the
+#           enclosing SP###_A# folder is used. The folder says A# and the files say
+#           V# for the SAME visit; they usually but not always agree numerically.
+#
+# Anything that cannot be parsed confidently is FLAGGED, never dropped and never
+# guessed - it appears in the preflight report with its full path. Flags you may
+# see: participant_from_folder, night_missing, night_ambiguous, visit_from_folder,
+# visit_assumed, duplicate_identity.
+#
+# The participant id is ALSO the join key to the ADRC biomarker table (via the
+# sleep-ID crosswalk - see the linkage section), so getting it right matters twice.
 # -----------------------------------------------------------------------------
 metadata:
-  # Regex patterns applied (case-insensitive) to the file NAME. Each must contain
-  # one capturing group () = the value to extract. Set to null to skip a field.
-  #   participant: e.g. SP001, sub-012, ADRC17  ->  the person
-  #   night:       e.g. N1, night2, visit3      ->  which overnight study
+  # Regex patterns, applied case-insensitively. Each needs one capturing group.
   patterns:
-    participant: '([A-Za-z]{2,6}[0-9]{2,6})'   # captures SP001 / ADRC0123 style ids
-    night: '[_-]N(?:IGHT)?[ _-]?([0-9]+)'      # captures 1 from SP001_N1
+    # SP### if present, else a generic letters+digits id (sub-012, ADRC0123).
+    participant: '\b(SP[0-9]{3})\b|([A-Za-z]{2,6}[0-9]{2,6})'
+    # N1..N6, with or without a separator: SP###_N3, SP###N3, sp###_n3.
+    night: '[_\- ]?N(?:IGHT)?[_\- ]?([0-9]+)'
+    # V# in the filename is ground truth for the visit.
+    visit: '[_\- ]V(?:ISIT)?[_\- ]?([0-9]+)'
+    # ...else the A#/V# on the enclosing SP###_A# participant-visit folder.
+    visit_folder: 'SP[0-9]{3}[_\- ]?[AV]([0-9]+)'
   # Cosmetic normalisation of the captured participant id.
   participant_upper: true          # SP001 / sp001 -> "SP001" (stable join key)
   participant_prefix: ""           # optional prefix to prepend, e.g. "ADRC"
   participant_zero_pad: 0          # 0 = leave the id exactly as captured
-  # If no night is found in the filename, call it this.
+  # Used when the token is absent entirely (the file is flagged either way).
   default_night: "1"
+  default_visit: "1"
   # Optional manifest CSV that overrides filename parsing. Leave null to disable.
-  # Columns (any subset): file, participant, night, hypnogram.
+  # Columns (any subset): file, participant, visit, night, hypnogram.
   # `file` matches by file name or stem; `hypnogram` lets you point each recording
   # at its scoring file explicitly when the names don't line up.
+  #
+  # If your mentor's extraction produces the manifest CSV described in the dataset's
+  # extraction guide (participant, visit, night, edf_clean_path, report_clean_path,
+  # flags), point this at it and the parsing above becomes a fallback rather than
+  # the source of truth.
   # See config/manifest_example.csv.
   manifest: null
 
@@ -119,9 +145,16 @@ hypnogram:
   #
   # The ADRC export is "{stem}_EpochReport.xlsx" (SP001_N1.edf -> SP001_N1_EpochReport.xlsx),
   # which is why that is first.
+  # Every spelling seen in the real folder: _EpochReport, _EpochReports, _Epochreport,
+  # _Epoch_Reports, _EPOCHREPORTS, and names with a LEADING SPACE before "EpochReport".
+  # Matching is case-insensitive and whitespace is normalised first, so all of those hit.
   file_patterns:
     - "{stem}_EpochReport.xlsx"
     - "{stem}_EpochReport.xls"
+    - "{stem}_EpochReports.xlsx"
+    - "{stem}_Epoch_Report.xlsx"
+    - "{stem}_Epoch_Reports.xlsx"
+    - "{stem}_EpochReport*.xls*"
     - "{stem}.xlsx"
     - "{stem}.csv"
     - "{stem}_excel.xlsx"
@@ -130,10 +163,11 @@ hypnogram:
     - "{stem}*.xlsx"
     - "{stem}*.xls"
     - "{stem}*.csv"
-    # LAST resort, and deliberately last: matching on participant alone cannot tell
-    # night 1 from night 2. It is only safe when a participant has a single night.
-    - "{participant}*.xlsx"
-    - "{participant}*.csv"
+    # Documented fallback: when the strict (participant, visit, night) key misses -
+    # usually because the report filename dropped its V# token - fall back to
+    # participant + night. About 9 of 242 files in the partial scan needed this.
+    - "{participant}*N{night}*.xls*"
+    - "{participant}*N{night}*.csv"
   # Extra folders to search for scoring files, searched RECURSIVELY. Use this when the
   # scoring lives in its own tree (e.g. data/edf/*.edf and data/scoring/*.xlsx).
   # Relative paths resolve against the repo root. [] = see search_input_root below.
@@ -497,11 +531,57 @@ cohort:
 # -----------------------------------------------------------------------------
 trajectory:
   enabled: true
-  # Continuous disease axes to test the exponent against. These must be column names in
-  # ADRC_eeg.csv. z_pib = amyloid (the earliest marker, so the best axis for an "early
-  # in the disease" claim); z_tau = tau; PACC = cognition (lower is worse).
-  stage_variables: ["z_pib", "z_tau", "PACC", "cdrglob"]
-  # The ordered clinical staging, which is how most readers will want to see it.
+  # ---------------------------------------------------------------------------
+  # REFERENCE: Ranasinghe et al. 2025, Nature Communications 16:7957.
+  # MEG in 82 biomarker-positive early-stage AD patients. Higher amyloid, higher tau,
+  # more hypometabolism and worse cognition all went with a FLATTER slope - more neural
+  # excitability. The paper is entirely MONOTONE, and could not have been anything else:
+  # every patient was early stage (CDR 0.5-1), so only one limb of any two-phase model
+  # was ever sampled.
+  #
+  # SIGN CONVENTION - the single easiest thing to get wrong here.
+  #   This pipeline reports the FOOOF EXPONENT, always non-negative:
+  #       higher exponent = STEEPER slope = LESS excitability
+  #       lower  exponent = FLATTER slope = MORE excitability
+  #   The paper reports the regression SLOPE, which is negative (slope = -exponent),
+  #   so in THEIR units a higher number means flatter. Same quantity, read backwards.
+  #   The paper's "higher amyloid -> more excitability" is, in OUR numbers,
+  #       "higher amyloid -> LOWER exponent".
+  #   Both columns are written out; `expect_exponent` below is in OUR units.
+  # ---------------------------------------------------------------------------
+
+  # PRIMARY: the paper's markers, each with the direction it predicts for the EXPONENT.
+  # Column names must exist in ADRC_eeg.csv. Delete a row your table doesn't have; the
+  # pipeline skips missing columns rather than failing, but an explicit list is clearer.
+  markers:
+    - {column: "z_pib",   label: "Amyloid (PiB)",                            expect_exponent: "-"}
+    - {column: "z_tau",   label: "Tau (flortaucipir)",                       expect_exponent: "-"}
+    - {column: "FDG",     label: "FDG metabolism (lower = more hypometabolic)", expect_exponent: "+"}
+    - {column: "MMSE",    label: "MMSE (lower = worse)",                     expect_exponent: "+"}
+    - {column: "PACC",    label: "PACC cognition (lower = worse)",           expect_exponent: "+"}
+    - {column: "cdrglob", label: "CDR global (higher = worse)",              expect_exponent: "-"}
+
+  # The paper's group contrast (their Fig 2I): impaired vs unimpaired.
+  group_comparison:
+    enabled: true
+    column: "cdrglob"
+
+  # The paper's cognition-quartile analysis (their Fig 2J/K): the worst quartile was the
+  # most excitable.
+  cognition_quartiles:
+    enabled: true
+    column: "MMSE"
+
+  # EXPLORATORY: the two-phase idea - flatter early, steeper late.
+  # Tested on the ordered clinical stage axis, NOT on amyloid: amyloid rises early and
+  # then plateaus, so it does not order people along the disease course and a U-shape in
+  # amyloid would not be evidence of a two-phase trajectory. A coverage check runs first
+  # and says plainly whether this cohort has anyone at the late end at all - if it does
+  # not, a null result here says nothing about the hypothesis.
+  biphasic:
+    enabled: true
+
+  # The ordered clinical staging that the exploratory test runs on.
   clinical_stage:
     enabled: true
     # Amyloid positivity splits the cognitively normal group - "early in the disease"
@@ -510,12 +590,14 @@ trajectory:
     amyloid_positive_z: 1.0
     cdr_column: "cdrglob"
     labels: ["CN amyloid-", "Preclinical (CN amyloid+)", "MCI (CDR 0.5)", "Dementia (CDR 1+)"]
+
   # Adjusted for in every model. AGE MATTERS MOST: the exponent flattens with normal
-  # aging, which on its own would manufacture the "flatter early" half of the hypothesis.
+  # aging and AD severity rises with age, so without this some of any "flatter with
+  # pathology" result is simply an age effect.
   covariates: ["visitage", "SEX", "EDUC"]
   min_n: 20                   # participants needed before a combination is tested
   bootstrap_n: 1000           # resamples for the turning-point CI
-  correction: "holm"          # across all sleep-stage x axis combinations tested
+  correction: "holm"          # across all sleep-stage x marker combinations tested
 
 # -----------------------------------------------------------------------------
 # COHORT STATISTICS  (run across all nights after the batch, for publication)
