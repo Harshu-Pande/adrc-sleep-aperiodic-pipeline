@@ -48,6 +48,24 @@ def measurement_start_seconds(raw: mne.io.BaseRaw) -> Optional[float]:
         return None
 
 
+def measurement_date(raw: mne.io.BaseRaw) -> str:
+    """The recording's calendar date as ``YYYY-MM-DD``, or "" if the header has none.
+
+    This is what lets a sleep night be date-matched to the nearest ADRC imaging visit
+    without anyone maintaining a separate list of study dates: the recording already
+    knows when it happened.
+    """
+    md = raw.info.get("meas_date", None)
+    if md is None:
+        return ""
+    try:
+        if md.tzinfo is not None:
+            md = md.astimezone(timezone.utc)
+        return md.date().isoformat()
+    except Exception:
+        return ""
+
+
 def format_clock(seconds_since_midnight: Optional[float]) -> str:
     if seconds_since_midnight is None:
         return "unknown"

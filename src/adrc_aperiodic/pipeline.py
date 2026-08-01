@@ -27,7 +27,8 @@ from .artifacts import annotate_raw_artifacts, reject_artifacts
 from .config import Config, load_config
 from .epoching import make_stage_epochs
 from .hypnogram import StageInfo, attach_stages
-from .io_edf import load_edf_as_raw, measurement_start_seconds, format_clock, safe_name
+from .io_edf import (format_clock, load_edf_as_raw, measurement_date,
+                     measurement_start_seconds, safe_name)
 from .logging_utils import step, substep, info, warn
 from .metadata import FileMetadata, MetadataResolver
 from .preprocess import apply_filter, crop_recording, pick_analysis_channel, resample
@@ -128,6 +129,7 @@ def run_pipeline(input_edf: str, cfg: Optional[Config] = None,
     original_duration_h = float(raw.times[-1]) / 3600.0
     original_sfreq = float(raw.info["sfreq"])
     start_clock = format_clock(measurement_start_seconds(raw))
+    start_date = measurement_date(raw)
 
     raw = pick_analysis_channel(raw, analysis_channel)
     raw, stage_info = attach_stages(raw, cfg, input_edf, participant=meta.participant,
@@ -344,6 +346,7 @@ def run_pipeline(input_edf: str, cfg: Optional[Config] = None,
         original_sfreq_hz=original_sfreq,
         analysis_sfreq_hz=float(clean.info["sfreq"]),
         recording_start_clock=start_clock,
+        recording_start_date=start_date,
         epoch_length_sec=epoch_len, epoch_overlap_sec=epoch_overlap,
         high_pass_hz=cfg.get("filter", "high_pass_hz"),
         notch_freq_hz=cfg.get("filter", "notch_freq_hz"),

@@ -92,11 +92,13 @@ the QC report and the master CSV.
 | — *alignment checks* | ON | Consecutive scored epochs must land `epoch_sec` apart; the scoring must cover a sensible share of the recording; zero overlap raises a **hard error naming the three likely causes**. Everything else sets `alignment_ok = False` and is reported everywhere. |
 | `stages_available` | — | Which canonical stages are present and configured for analysis, in the configured display order — so every figure across the cohort lists stages the same way. |
 
-**`L` and `M` are not sleep stages.** ADRC Epoch Reports open with a run of `L` rows (the
-lights-on setup period) and contain occasional `M` rows (movement time). Both map to
-`LIGHTS` / `MOVEMENT`, both are in `NON_SLEEP_STAGES`, and both are therefore counted and
-reported (`scored_minutes_LIGHTS`) but never fitted. Treating `L` as wake would pour setup
-artifact into the wake exponent, in the direction that flattens the slope.
+**`L` and `M` are not sleep stages.** `L` marks epochs outside the lights-off to
+lights-on window — before bed and after rising — which the technician deliberately leaves
+unscored, so they bracket the recording at both ends. `M` is movement / artifact. Both map
+to `LIGHTS` / `MOVEMENT`, both are in `NON_SLEEP_STAGES`, and both are counted and reported
+(`scored_minutes_LIGHTS`) but never fitted. Treating `L` as wake would pour out-of-bed
+activity and electrode setup into the wake exponent, in the direction that flattens the
+slope.
 
 **Why so much machinery for reading a spreadsheet:** a misaligned hypnogram produces
 results that look completely normal and are entirely wrong. It is the one failure in this
@@ -269,6 +271,59 @@ A failure in one night is caught and recorded as `status = "error"`; the batch c
 | `qc_report_*.html` | All of the above plus every number, in one self-contained page, with a verdict banner that flags high rejection, failed alignment, poor fits and skipped stages. |
 
 ---
+
+## `linkage.py` — which participant is this recording?
+
+The chain is `filename -> eeg code -> sleep id (dem_sid) -> mapid`, and the middle link is
+**not yet confirmed** — so it is a *setting*, not an assumption baked into code.
+
+| Strategy | What it assumes |
+|---|---|
+| `sleep_id` | the digits of the EEG code are `dem_sid` (`SP001` -> 1), matched through `sleep_IDs.csv` |
+| `sleep_id_padded` | the same, compared as zero-padded text |
+| `direct_mapid` | the code already IS the 5-digit ADRC id |
+| `strip_prefix` | remove a configured prefix, the rest is the mapid |
+| `crosswalk` | an explicit `eeg_code,mapid` CSV you supply |
+| `auto` (default) | try them all, use the best, and **say which** every run |
+
+`explore_linkage()` behind `adrc-pipeline link` runs every strategy against the real
+filenames and reports match rate, distinct ids and **collisions** — because a strategy that
+maps two recordings onto one participant is worse than one that matches nothing.
+`crosswalk_maps()` verifies the crosswalk is 1:1 and reports it if not: a one-to-many
+crosswalk means a sleep study could be attributed to the wrong person.
+
+## `cohort.py` — attaching the ADRC table
+
+Reads `ADRC_eeg.csv` from the adrceeg R package (that table stays in R), links each night
+via `linkage.py`, then **date-matches** an imaging visit to it.
+
+| Function | What and why |
+|---|---|
+| `load_adrc_table` | Reads the R output, handles the UTF-8 BOM the ADRC exports carry, and coerces the numeric columns |
+| `_parse_dates` | ADRC dates arrive as ISO, US `M/D/YYYY` and 2-digit-year in the same corpus; a plain parse silently NaTs the ones it dislikes, which would drop those visits from every match |
+| `match_visits` | Picks ONE imaging visit per night — nearest in time by default, using the recording date from the **EDF header** so no extra file is needed — and records `visit_gap_years` |
+| `build_analysis_table` | Emits one row per (night × sleep stage) with every participant variable beside the exponent |
+
+Nights whose nearest visit falls outside `cohort.match_window_years` are dropped and
+counted, not silently kept with a five-year gap.
+
+## `trajectory.py` — the biphasic hypothesis
+
+The scientific core, and the module written most defensively, because a non-monotonic
+claim is easy to confirm by accident.
+
+| Function | What and why |
+|---|---|
+| `two_lines_test` | **The test that decides it.** Fits a line either side of a break and requires both slopes individually significant *and* opposite in sign. The break is placed by Simonsohn's Robin Hood procedure. A significant quadratic term does **not** establish a U — see methods §1.11 |
+| `bootstrap_turning_point` | Where the curve turns, with a bootstrap CI. A turning point whose CI spans most of the data range has not been located, whatever the p-values say |
+| `clinical_stage` | Orders participants CN amyloid− → preclinical → MCI → dementia. Amyloid positivity splits the cognitively normal group, because "early in the disease" means biomarker-positive but unimpaired |
+| `analyse_axis` | One sleep stage × one continuous axis: correlation, adjusted linear and quadratic models, AIC comparison, the two tests above. **Averages a participant's nights first** so nobody counts twice |
+| `analyse_clinical_stages` | Group means across the ordering, with a **linear trend** and an orthogonal **quadratic contrast** — so monotone and biphasic predictions are distinguished rather than conflated |
+| `compute_trajectory` | Runs every combination, corrects the quadratic p-values across all of them, and reports which (if any) met all three criteria |
+
+Covariates (`visitage`, `SEX`, `EDUC`) enter every model. Age matters most: the exponent
+flattens with normal aging, which on its own would produce the "flatter early" half of the
+hypothesis.
 
 ## `reporting/` — cohort layer
 

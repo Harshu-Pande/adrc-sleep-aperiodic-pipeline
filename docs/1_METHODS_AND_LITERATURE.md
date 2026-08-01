@@ -142,13 +142,15 @@ Treat a low wake or REM exponent with more suspicion than a low N3 one.
 Stages come from human scoring, delivered as a separate file of clock-timed 30-second
 epochs — the ADRC "Epoch Report" export.
 
-**Not every row is a sleep stage.** Those files open with a run of `L` rows (the lights-on
-period while the participant is being set up) and contain occasional `M` rows (movement
-time). Neither is scored sleep or scored wake, and the lights-on period is the noisiest
-stretch of the whole recording. Both are counted and reported — you can see exactly how
-much of a night they account for in `scored_minutes_LIGHTS` — but neither is ever fitted.
-Treating `L` as wake would contaminate the wake exponent with setup artifact, in the
-direction that flattens the slope.
+**Not every row is a sleep stage.** The label set is `W` (wake), `N1`, `N2`, `N3`, `R`
+(REM), plus two that are not stages at all: `M` (movement / artifact) and `L` (epochs
+**outside the lights-off to lights-on window** — before the participant went to bed and
+after they got up, which the technician deliberately leaves unscored). `L` therefore
+brackets the recording at both ends and covers the periods when the person was out of bed,
+being set up, or moving around the room — the noisiest signal in the file. Both `L` and `M`
+are counted and reported — you can see exactly how much of a night they account for in
+`scored_minutes_LIGHTS` — but neither is ever fitted. Treating `L` as wake would pour
+out-of-bed activity into the wake exponent, in the direction that flattens the slope.
 
 Two things can go wrong, and one of them is silent:
 
@@ -228,7 +230,101 @@ If `spread` matches the full-night value but `first` does not, the difference wa
 the sleep came from, not **how much** of it there was. That distinction decides whether a
 shortened protocol is viable.
 
-## 1.11 What this design can and cannot support
+## 1.11 The biphasic hypothesis, and how it is tested
+
+**The claim.** In Alzheimer's disease the aperiodic exponent is *biphasic*: **flatter**
+(lower — a shift toward excitation, network hyperexcitability) early in the disease, and
+**steeper** (higher — hypoexcitability) later. Plotted against disease severity, a U.
+
+This is the study's reason for existing, and it is a **non-monotonic** claim, which makes
+it far easier to confirm by accident than "goes up" or "goes down".
+
+### Why the obvious test is invalid
+
+The reflex is to regress the exponent on disease stage plus a squared term and read off the
+quadratic p-value. That test does not do what people think it does. A significant quadratic
+term is routine for relationships that are genuinely **monotone** and merely flatten off at
+one end, so it cannot separate *"rises then falls"* from *"rises then stops rising"*.
+
+> Simonsohn, U. (2018). *Two lines: a valid alternative to the invalid testing of U-shaped
+> relationships.* **Advances in Methods and Practices in Psychological Science** 1:538–555.
+
+The test suite demonstrates the failure directly: a log curve — strictly monotone — produces
+a quadratic p-value below 0.01, and `test_two_lines_rejects_a_monotone_curve` asserts the
+pipeline still refuses to call it biphasic.
+
+### What is required instead
+
+A relationship is reported as biphasic only when **all three** hold:
+
+| Requirement | Why |
+|---|---|
+| The **two-lines test** finds two individually significant slopes | This is what "the relationship reverses" actually asserts |
+| Those slopes have **opposite signs** | A U that only bends is not a U |
+| The **turning point** lies inside the data with a bootstrap CI narrower than half the observed range | A turning point that could be anywhere has not been located by the data |
+
+The break point is chosen by Simonsohn's **Robin Hood** procedure: start where a quadratic
+fit turns over, then move the break toward the segment with the weaker evidence, so the
+flatter side gets the observations it needs to be tested fairly. The quadratic model is
+still fitted and reported — readers expect it — and compared to the linear model by AIC, so
+"the curve beats a straight line" is a number rather than an impression.
+
+### The disease axes
+
+| Axis | What it is | Why |
+|---|---|---|
+| `z_pib` | amyloid PET, z-scored vs controls | The **earliest** marker, so the natural axis for an "early in the disease" claim |
+| `z_tau` | tau PET | A later marker; a turning point here should sit further along than for amyloid |
+| `PACC` | cognitive composite (lower = worse) | The clinical end of the continuum |
+| `cdrglob` | global CDR | Coarse, but the one clinicians read |
+
+Plus an **ordered clinical staging** — CN amyloid-negative → preclinical (CN
+amyloid-positive) → MCI (CDR 0.5) → dementia (CDR 1+) — which is how most readers of an AD
+paper will want to see it. Amyloid positivity splits the cognitively normal group on
+purpose: "early in the disease" means *biomarker-positive but still unimpaired*, and a CDR
+alone cannot identify that group. Two contrasts are reported across the ordering: a
+**linear trend** (what a simple "gets worse" hypothesis predicts) and a **quadratic
+contrast** (what biphasic predicts). Reporting both is the point.
+
+### Confounds that would manufacture this result
+
+- **Age.** The exponent flattens with normal aging (Voytek et al. 2015), and AD severity
+  rises with age. Age, sex and education are covariates in every model — without age
+  adjustment the "flatter early" half is partly an age effect wearing a costume.
+- **Muscle artifact.** EMG flattens the slope (§1.7). If artifact burden differs by disease
+  stage — and it plausibly does, since impaired participants sleep worse — that alone
+  produces a stage-dependent exponent. Check `{STAGE}_pct_epochs_kept` against disease
+  stage before believing anything here.
+- **Multiplicity.** Five sleep stages × four axes is twenty tests. Quadratic p-values are
+  corrected across all of them, and the number tested is reported.
+- **Cross-sectional design.** A biphasic *trajectory* is a within-person claim; a
+  cross-sectional cohort approximates it by comparing different people at different stages,
+  which also carries survivor and referral bias.
+
+## 1.12 Linking the EEG to the ADRC participant data
+
+Participant characteristics come from the **adrceeg** R package (which merges the raw ADRC
+exports and filters to sleep-EEG participants). This pipeline reads its output and links it
+to the recordings:
+
+```
+filename "SP001_N1.edf" -> eeg code -> sleep id (dem_sid) -> mapid -> ADRC tables
+```
+
+`sleep_IDs.csv` bridges the middle: `dem_sid` / `redcap_event_name` / `mapid`, one row per
+sleep visit, a clean 1:1 crosswalk in the export we have (373 participants, 446 visits).
+
+**The eeg-code-to-sleep-id link is not yet confirmed**, so it is a configurable strategy
+rather than an assumption, and `adrc-pipeline link` measures which strategy fits the real
+filenames instead of guessing.
+
+**Which imaging visit goes with a night.** The ADRC table is longitudinal and the sleep
+study happened on a particular date, so the two are date-matched: the imaging visit nearest
+the recording (whose date comes from the EDF header), within a window, with the gap recorded
+in `visit_gap_years`. This is the same logic the R pipeline already uses to attach CDR and
+PACC to an MRI. A large gap weakens any inference and is visible rather than hidden.
+
+## 1.13 What this design can and cannot support
 
 - ✅ **Stage-dependent differences** in the exponent within participants.
 - ✅ **Across-night dynamics** of the exponent.
@@ -240,7 +336,7 @@ shortened protocol is viable.
 - ❌ **Causation** — cross-sectional associations only; a stage-specific effect can also
   reflect differences in sleep architecture rather than neural excitability.
 
-## 1.12 Software
+## 1.14 Software
 
 Preprocessing with **MNE-Python** (Gramfort et al. 2013). Spectral parameterization with
 **FOOOF/specparam** (Donoghue et al. 2020). Statistics with **SciPy**; ICCs and bootstrap

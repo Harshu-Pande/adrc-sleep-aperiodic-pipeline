@@ -103,7 +103,60 @@ publication figures, statistics CSVs, and a single **`cohort_report.html`** answ
 - **Does it drift across the night?** — per-night slopes and an early/middle/late contrast
 - **How much sleep is enough?** — split-half reliability and settling points vs duration
 - **Does it track Alzheimer's biomarkers and cognition?** — joined on participant id
+- **Is the relationship biphasic?** — the study's central hypothesis, tested properly
 - **Does the answer depend on the fit band?** — a second band fitted on every spectrum
+
+---
+
+## The biphasic hypothesis
+
+The overarching claim this study exists to test: **in Alzheimer's disease the aperiodic
+exponent is biphasic** — *flatter* (more excitable) early in the disease, *steeper*
+(hypoexcitable) later. Against disease severity that is a U shape, not a straight line.
+
+A non-monotonic claim is far easier to confirm by accident than a monotone one, so the
+pipeline does not accept the usual test. Adding a squared term and checking its p-value is
+**invalid** here: it is frequently significant for data that is genuinely monotone and just
+flattens off at one end ([Simonsohn 2018](https://doi.org/10.1177/2515245918805755)). A
+relationship is only reported as biphasic when **three** things hold:
+
+1. the **two-lines test** finds two individually significant slopes,
+2. of **opposite sign**,
+3. with a **turning point inside the data** whose bootstrap CI is narrower than half the
+   observed range.
+
+All of it per sleep stage, adjusted for age, sex and education — age especially, because
+the exponent flattens with normal aging, which on its own would manufacture the "flatter
+early" half of the hypothesis. The synthetic test suite plants a known U in the signals and
+asserts the pipeline finds it in the stage it was planted in, finds nothing in the stage it
+wasn't, and **rejects a monotone curve whose quadratic term is wildly significant**.
+
+---
+
+## Participant characteristics: how the two halves join
+
+The ADRC clinical, imaging and cognition data is built into one longitudinal table by the
+**[adrceeg](https://github.com/Harshu-Pande/adrceeg) R package** — that stays in R and is
+run only when the ADRC export changes. This pipeline reads its `ADRC_eeg.csv` and does the
+three things it can't:
+
+```
+EEG filename "SP001_N1.edf"
+   -> eeg code "SP001"        parsed from the filename
+   -> sleep id                via sleep_IDs.csv (dem_sid / mapid, a 1:1 crosswalk)
+   -> ADRC mapid              the key every clinical table uses
+   -> the imaging visit NEAREST the recording date, with the gap recorded
+```
+
+**The middle link is not confirmed yet**, so it is a *setting*, not an assumption. Run:
+
+```bash
+adrc-pipeline link --input-dir /path/to/nights --sleep-ids /path/to/sleep_IDs.csv
+```
+
+and it tries every strategy against your real filenames, reports the match rate and any id
+collisions, and names the winner. Set `linkage.strategy` to that and everything downstream
+works — no code changes.
 
 ---
 
@@ -155,9 +208,10 @@ point `--input-dir` at a tree containing both. A scoring file whose name begins 
 `SP001_N1`; and `hypnogram.strict_pairing` stops a batch before it starts if any night is
 unpaired, rather than quietly analysing it unstaged.
 
-**`L` and `M` are not sleep stages.** ADRC Epoch Reports open with a run of `L` (lights-on
-setup) rows, and contain occasional `M` (movement) epochs. Both are counted and reported
-(`scored_minutes_LIGHTS`) but never fitted.
+**`L` and `M` are not sleep stages.** `L` marks epochs outside the lights-off to lights-on
+window (before bed, after rising) which the technician leaves unscored; `M` is
+movement / artifact. Both are counted and reported (`scored_minutes_LIGHTS`) but never
+fitted. Full label set: `W` wake · `N1` · `N2` · `N3` · `R` REM · `M` movement · `L` unscored.
 
 **The participant id is the join key to your biomarker table** — see
 [`config/participants_example.csv`](config/participants_example.csv). The batch log prints

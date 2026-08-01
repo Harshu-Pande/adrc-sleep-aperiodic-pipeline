@@ -93,12 +93,15 @@ epoch number (ignored) · stage label · **clock time of that epoch's start**.
 
 Three details of that file are handled for you, because all three are easy to get wrong:
 
-- **`L` is not a sleep stage.** ADRC Epoch Reports open with a run of `L` rows — the
-  lights-on period while the participant is being set up. Those are the noisiest minutes
-  of the night and are neither scored sleep nor scored wake, so they are **counted and
-  reported** (`scored_minutes_LIGHTS`) but **never fitted**. `M` (movement time) is
-  treated the same way. If `L` means something else in your lab, remap it in
-  `hypnogram.stage_aliases`.
+- **`L` is not a sleep stage.** It marks epochs **outside the lights-off to lights-on
+  window** — before the participant went to bed and after they got up — which the
+  technician deliberately does not score. They bracket the recording at **both ends**, so
+  they are **counted and reported** (`scored_minutes_LIGHTS`) but **never fitted**.
+  `M` (movement / artifact) is treated the same way. If `L` means something else in your
+  lab, remap it in `hypnogram.stage_aliases`.
+
+  The full label set: `W` wake · `N1` stage 1 · `N2` stage 2 · `N3` stage 3 ·
+  `R` REM · `M` movement/artifact · `L` outside lights-off/lights-on (unscored).
 - **The clock column has two different data types.** Excel stores a bare time before
   midnight as a *time* and one after midnight as a *datetime* pinned to 1900-01-01, so a
   single column comes back mixed. Both are parsed, and the midnight crossing is unwrapped.
@@ -169,6 +172,59 @@ values become group comparisons. See `config/participants_example.csv`.
 > auto-detection is for exploration; a pre-specified list is what makes the p-values mean
 > something.
 
+## A4b. Connecting the ADRC participant data
+
+The clinical / imaging / cognition table is built by the separate **adrceeg** R package,
+not by this pipeline. Run it when the ADRC export changes (which is rarely):
+
+1. open `adrceeg.Rproj` in RStudio,
+2. put the ADRC CSV exports in its `data/` folder,
+3. open `run_analysis.R` and click **Source**.
+
+It writes `outputs/ADRC_eeg.csv` — one row per imaging visit, for the sleep-EEG
+participants only. Then point this pipeline at it:
+
+```yaml
+cohort:
+  adrc_table_csv: "/path/to/adrceeg/outputs/ADRC_eeg.csv"
+linkage:
+  sleep_ids_csv: "/path/to/sleep_IDs.csv"
+```
+
+### Finding out how the ids link — do this before anything else
+
+The EEG filenames and the ADRC ids are two different numbering schemes, bridged by
+`sleep_IDs.csv`. **Which scheme the filenames use has not been confirmed**, so rather than
+guessing, measure it:
+
+```bash
+./scripts/run.sh link --input-dir /path/to/nights --sleep-ids /path/to/sleep_IDs.csv
+```
+
+That prints a table like:
+
+```
+       strategy  matched  total  match_pct  collisions
+       sleep_id       34     34      100.0           0
+   direct_mapid        0     34        0.0           0
+```
+
+and tells you which line to put in `config.yaml`. Watch two columns: `match_pct` (how many
+recordings linked) and `collisions` (how many codes landed on the *same* ADRC id — any
+number above zero means that strategy is losing information and must not be used).
+
+If none of the built-in strategies fit, make a two-column CSV — `eeg_code,mapid` — and set:
+
+```yaml
+linkage:
+  strategy: "crosswalk"
+  crosswalk_csv: "/path/to/your_crosswalk.csv"
+```
+
+> **HIPAA.** `sleep_IDs.csv`, `ADRC_eeg.csv`, any crosswalk and the analysis table all
+> contain participant identifiers. Keep them outside the repo — `.gitignore` blocks
+> **every** `.csv` except the two committed examples.
+
 ## A5. Changing a setting without touching code
 
 Change it in the app, or open **`config/config.yaml`** in any text editor — every option is
@@ -235,6 +291,9 @@ PYTHONPATH=src python -m adrc_aperiodic.cli run
 # GUIs
 … gui        # native desktop (fast, recommended)
 … webgui     # Streamlit alternative
+
+# work out how the EEG filenames map onto the ADRC ids
+… link --input-dir /path/to/nights --sleep-ids /path/to/sleep_IDs.csv
 
 # regenerate share formats (PDF / standalone HTML / zip) for a finished run
 … export --output /path/to/results
@@ -365,6 +424,22 @@ Check `fig_stage_yield.png` and the per-stage table in any QC report.
 It had fewer than `hypnogram.min_clean_epochs` clean epochs, so it was not fitted — the
 estimate would have been too noisy to interpret. The skipped stages and their counts are in
 `stages_skipped_too_few_epochs`.
+
+### The biphasic section says "no ADRC cohort table configured"
+Set `cohort.adrc_table_csv` to the `ADRC_eeg.csv` written by the adrceeg R package, and
+`linkage.sleep_ids_csv` to your crosswalk. Both live outside the repo.
+
+### The linkage matched 0% (or a suspiciously low %)
+The EEG codes and the ADRC ids relate in a way the configured strategy doesn't capture.
+Run `adrc-pipeline link` — it tries every strategy and shows the match rate for each. If
+none exceed `linkage.auto_min_match_pct` (60%), the pipeline warns every run rather than
+quietly analysing a fraction of the cohort.
+
+### Nights are being dropped with "no imaging visit within N years"
+The sleep study and the imaging are too far apart. Either raise
+`cohort.match_window_years`, or set `cohort.require_within_window: false` to keep them with
+the gap recorded in `visit_gap_years` and filter later. Check the median gap the run
+reports before deciding.
 
 ### The biomarker section says "0 participants matched"
 The ids parsed from your filenames don't match the ids in your CSV. The batch log prints

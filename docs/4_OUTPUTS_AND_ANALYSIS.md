@@ -12,6 +12,7 @@ outputs/
 ├── cohort_report.html               ★ START HERE — the readable summary
 ├── gallery.html                     every night's overview figure, one page
 ├── master_everything.csv            ★ ONE WIDE ROW PER NIGHT
+├── analysis_table_with_participant_data.csv   ★ exponent + ADRC variables, one row per night × stage
 ├── preflight_pairing.csv            which scoring file each night paired with, and why
 ├── combined_aperiodic_results.csv   long format: one row per stage × segment
 ├── figures/                         cohort figures (300 dpi PNG)
@@ -201,6 +202,41 @@ family.
 lists unmatched ids on both sides — a silent id mismatch is the difference between "no
 association" and "no data".
 
+### The biphasic hypothesis → `fig_trajectory.png`, `fig_clinical_stage.png`, `stats_trajectory.csv`, `stats_trajectory_clinical_stages.csv`
+
+**The study's central question.** Is the exponent flatter early in AD and steeper later?
+
+`stats_trajectory.csv` has one row per (sleep stage × disease axis):
+
+| Column | Meaning |
+|---|---|
+| `spearman_rho`, `spearman_p` | unadjusted monotone association, for orientation |
+| `linear_beta`, `linear_p` | adjusted linear model (age, sex, education) |
+| `quadratic_beta`, `quadratic_p_raw`, `quadratic_p_adjusted` | the quadratic term — **reported but never sufficient** |
+| `aic_favours`, `delta_aic` | does the curve beat a straight line, as a number |
+| `two_lines_shape` | `U (flatter then steeper)`, `inverted-U`, or `none` |
+| `two_lines_slope_low/high`, `two_lines_p_low/high` | the two segments — **both must be significant** |
+| `breakpoint` | where the two-lines test split the data |
+| `turning_point`, `turning_ci_low/high` | the quadratic's turn, with a bootstrap CI |
+| `supports_biphasic` | ★ **True only if all three criteria hold** |
+
+> ⚠️ **`quadratic_p` alone means nothing here.** A monotone relationship that flattens off
+> produces a highly significant quadratic term. Read `supports_biphasic`, and look at
+> `fig_trajectory.png` — each panel draws the two fitted segments and the break so you can
+> see whether the reversal is actually in the cloud of points.
+
+`stats_trajectory_clinical_stages.csv` gives the same question across the ordered
+continuum (CN amyloid− → preclinical → MCI → dementia), with a **linear trend** and a
+**quadratic contrast**. If the trend is strong and the quadratic is not, the data say
+monotone regardless of the framing.
+
+### The analysis table → `analysis_table_with_participant_data.csv`
+One row per (night × sleep stage) with the exponent, its QC, and every ADRC participant
+variable attached — plus `mapid`, `sleep_id`, `sleep_date`, `visit_date` and
+`visit_gap_years`. This is the file to hand to a collaborator (or read into R) for any
+analysis this pipeline doesn't do. **It contains participant identifiers**; every `.csv` is
+git-ignored for that reason.
+
 ### Fit-band sensitivity → `fig_band_sensitivity.png`, `stats_band_sensitivity.csv`
 Primary vs sensitivity band, per stage. A high correlation with a constant offset means the
 band changes the *number* but not the *ranking*, so between-group conclusions survive the
@@ -223,6 +259,8 @@ choice. A low correlation means the band is doing real work and should be pre-re
 | `stats_settling_sensitivity.csv` | settling minutes across tolerances |
 | `stats_band_sensitivity.csv` | primary vs sensitivity band agreement |
 | `stats_biomarkers.csv` | every biomarker / group test, with adjusted p |
+| `stats_trajectory.csv` | ★ the biphasic tests: one row per sleep stage × disease axis |
+| `stats_trajectory_clinical_stages.csv` | exponent across the AD continuum, with linear and quadratic contrasts |
 | `stats_summary.csv` | every scalar in one row |
 
 ---
@@ -242,3 +280,6 @@ choice. A low correlation means the band is doing real work and should be pre-re
 6. **`{STAGE}_clean_minutes`** — is there enough of the stage you care about to say
    anything at all?
 7. **Section 6 of the report** — did the biomarker table actually match your participants?
+8. **Section 8** — the biphasic result. Check the **linkage match rate** first: a low one
+   means most of the cohort is missing from this section entirely. Then read
+   `supports_biphasic`, not `quadratic_p`.

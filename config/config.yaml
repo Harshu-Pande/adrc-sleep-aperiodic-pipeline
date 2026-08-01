@@ -170,11 +170,11 @@ hypnogram:
   # (uppercased) so you will SEE unexpected labels rather than silently lose them.
   #
   # Three of these are NOT sleep stages and are counted but never fitted:
-  #   L / LIGHTS   the lights-on period before lights-out, while the participant is
-  #                being set up. ADRC Epoch Reports open with a run of "L" rows.
-  #                These are the noisiest minutes of the night and are not scored
-  #                sleep or scored wake. If "L" means something else in your lab,
-  #                change it here.
+  #   L / LIGHTS   epochs OUTSIDE the lights-off to lights-on window - before the
+  #                participant went to bed and after they got up. The technician
+  #                deliberately does not score them, so they carry no stage
+  #                information, and they bracket the recording at BOTH ends.
+  #                If "L" means something else in your lab, change it here.
   #   M / MOVEMENT movement time.
   #   UNSCORED     epochs the scorer left blank or marked "?".
   stage_aliases:
@@ -402,6 +402,120 @@ performance:
   # fit, so resampling to 128 Hz cuts memory and time roughly in half with no
   # effect on the exponent. The notch is applied BEFORE resampling.
   resample_hz: 128.0
+
+# =============================================================================
+# PARTICIPANT CHARACTERISTICS
+#
+# The ADRC clinical / imaging / cognition data is built into one longitudinal table
+# by the **adrceeg R package** (https://github.com/Harshu-Pande/adrceeg), which merges
+# the raw exports (pib, fdg, tau, mri_3t, demographics, apoe, b4_cdr, ADRC_BAG,
+# psychometrics) and filters to the sleep-EEG participants. That stays in R - it is
+# your mentor's pipeline, it changes rarely, and there is no reason to have a second
+# opinion about it here.
+#
+# Run it when the ADRC export changes:
+#     open adrceeg.Rproj -> put the CSVs in data/ -> source("run_analysis.R")
+# then point cohort.adrc_table_csv below at the ADRC_eeg.csv it writes.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# LINKAGE  -  how an EEG recording is tied to an ADRC participant.
+#
+# *** THIS IS THE ONE SETTING NOBODY HAS CONFIRMED YET. ***
+#
+# The chain at its longest is:
+#     filename "SP001_N1.edf" -> eeg code "SP001" -> sleep id (dem_sid) -> mapid
+# where sleep_IDs.csv is the bridge (dem_sid / redcap_event_name / mapid, a clean 1:1
+# crosswalk in the export we have).
+#
+# Rather than guessing, run:
+#     adrc-pipeline link --input-dir /path/to/nights --sleep-ids /path/to/sleep_IDs.csv
+# It tries every strategy against YOUR filenames and prints which one actually fits,
+# with the match rate and any id collisions. Then set `strategy` to the winner.
+# -----------------------------------------------------------------------------
+linkage:
+  # "auto"            try them all and use the best match (reported loudly every run)
+  # "sleep_id"        digits of the EEG code = dem_sid   ("SP001" -> 1)
+  # "sleep_id_padded" same, compared as zero-padded text ("SP001" -> "001")
+  # "direct_mapid"    the EEG code already IS the 5-digit ADRC mapid
+  # "strip_prefix"    remove `prefix` below, then treat the rest as the mapid
+  # "crosswalk"       an explicit two-column CSV you supply (eeg_code, mapid)
+  # "none"            no linkage; the participant analyses are skipped
+  strategy: "auto"
+  # The sleep-ID crosswalk. HIPAA: keep it OUTSIDE the repo (every .csv is git-ignored).
+  sleep_ids_csv: null
+  # Column names inside that file, if your export differs.
+  sleep_id_columns:
+    sleep_id: "dem_sid"
+    mapid: "mapid"
+    event: "redcap_event_name"
+  sleep_id_zero_pad: 3        # width used by the "sleep_id_padded" strategy
+  prefix: "SP"                # used by "strip_prefix"
+  crosswalk_csv: null         # used by "crosswalk": columns eeg_code, mapid
+  # With strategy "auto", warn if no strategy matches at least this % of recordings.
+  auto_min_match_pct: 60.0
+
+# -----------------------------------------------------------------------------
+# COHORT  -  reading the R table and choosing which imaging visit goes with each night.
+# -----------------------------------------------------------------------------
+cohort:
+  # ADRC_eeg.csv written by the adrceeg R package. null = skip all participant analyses.
+  adrc_table_csv: null
+  id_column: "ID"             # the ADRC participant id column in that table
+  visit_date_column: "mri_date"
+  # WHICH imaging visit to attach to a sleep night. The ADRC table is longitudinal and
+  # the sleep study happened on one particular date, so the two have to be matched:
+  #   "nearest"          the visit closest in time to the recording (recommended - the
+  #                      recording date comes from the EDF header, so nothing extra is
+  #                      needed). The gap is recorded in `visit_gap_years`.
+  #   "baseline"         the participant's earliest visit
+  #   "first_available"  the earliest visit with the most data present
+  match: "nearest"
+  match_window_years: 2.0
+  # Drop a night whose nearest imaging visit is outside the window. Set false to keep
+  # it with the (large) gap recorded, and filter later.
+  require_within_window: true
+  date_formats: ["%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%m/%d/%y"]
+
+# -----------------------------------------------------------------------------
+# TRAJECTORY  -  the study's central hypothesis.
+#
+# "In Alzheimer's disease the aperiodic exponent is BIPHASIC: flatter (more
+#  excitable) early in the disease, steeper (hypoexcitable) later."
+#
+# That is a NON-MONOTONIC claim, which is much easier to confirm by accident than a
+# simple up-or-down one. The usual test - add a squared term, check its p-value - is
+# known to be invalid for this: it is frequently significant for data that is genuinely
+# monotone and merely flattens off at one end (Simonsohn 2018, AMPPS 1:538-555).
+#
+# So a relationship is only called biphasic here when THREE things hold:
+#   1. the two-lines test finds two individually significant slopes,
+#   2. of OPPOSITE sign,
+#   3. with a turning point inside the data whose bootstrap CI is narrower than half
+#      the observed range.
+# The quadratic model is still reported - readers expect it - but never on its own.
+# -----------------------------------------------------------------------------
+trajectory:
+  enabled: true
+  # Continuous disease axes to test the exponent against. These must be column names in
+  # ADRC_eeg.csv. z_pib = amyloid (the earliest marker, so the best axis for an "early
+  # in the disease" claim); z_tau = tau; PACC = cognition (lower is worse).
+  stage_variables: ["z_pib", "z_tau", "PACC", "cdrglob"]
+  # The ordered clinical staging, which is how most readers will want to see it.
+  clinical_stage:
+    enabled: true
+    # Amyloid positivity splits the cognitively normal group - "early in the disease"
+    # means biomarker-positive but still unimpaired, which a CDR alone cannot identify.
+    amyloid_column: "z_pib"
+    amyloid_positive_z: 1.0
+    cdr_column: "cdrglob"
+    labels: ["CN amyloid-", "Preclinical (CN amyloid+)", "MCI (CDR 0.5)", "Dementia (CDR 1+)"]
+  # Adjusted for in every model. AGE MATTERS MOST: the exponent flattens with normal
+  # aging, which on its own would manufacture the "flatter early" half of the hypothesis.
+  covariates: ["visitage", "SEX", "EDUC"]
+  min_n: 20                   # participants needed before a combination is tested
+  bootstrap_n: 1000           # resamples for the turning-point CI
+  correction: "holm"          # across all sleep-stage x axis combinations tested
 
 # -----------------------------------------------------------------------------
 # COHORT STATISTICS  (run across all nights after the batch, for publication)

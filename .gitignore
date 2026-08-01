@@ -17,15 +17,15 @@ data/
 *.bdf
 *.vhdr
 *.eeg
-# scoring / hypnogram / biomarker spreadsheets
+# scoring / hypnogram / biomarker / linkage spreadsheets.
+# EVERY .csv is ignored, the way the adrceeg R repo does it: a sleep-ID crosswalk, an
+# ADRC cohort table, a linkage report and an analysis table all contain participant
+# identifiers, and an allowlist is far safer than trying to name every risky file.
+# The two committed examples are re-allowed at the bottom of this file.
 *.xlsx
 *.xls
-hypnogram*.csv
-**/hypnogram*.csv
-participants.csv
-**/participants.csv
-manifest.csv
-**/manifest.csv
+*.csv
+**/*.csv
 
 # --- Pipeline outputs (results/figures/reports derived from patient data) ---
 outputs/

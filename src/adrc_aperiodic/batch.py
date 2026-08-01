@@ -54,7 +54,8 @@ def find_recordings(input_dir: str | Path, pattern: str = "*.edf",
 
 MASTER_LEAD_COLS = [
     "subject_id", "file_stem", "participant", "night", "status", "error_message",
-    "input_file", "analysis_channel", "original_duration_h", "recording_start_clock",
+    "input_file", "analysis_channel", "original_duration_h",
+    "recording_start_date", "recording_start_clock",
     "hypnogram_source", "hypnogram_file", "hypnogram_alignment_ok",
     "hypnogram_coverage_pct", "hypnogram_epochs_attached",
     "epochs_before_qc", "epochs_final_clean", "pct_epochs_kept", "pct_epochs_rejected",

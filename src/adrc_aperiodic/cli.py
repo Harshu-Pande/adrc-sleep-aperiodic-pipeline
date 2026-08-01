@@ -4,6 +4,7 @@ Commands
   run       Process a folder (or one night) end-to-end. This is the usual command.
   preflight Check a whole folder BEFORE running it: did every recording find its scoring
             file, do the two line up in time, are the stage labels recognised.
+  link      Work out how the EEG filenames map onto the ADRC participant ids.
   inspect   Show a recording's channels, duration, start time and any embedded stages.
   stages    Read a sleep-scoring file and show what the pipeline would make of it.
   gui       Launch the offline desktop GUI.
@@ -137,6 +138,74 @@ def cmd_preflight(args) -> int:
         print(f"\n{counts['warn']} recording(s) have warnings but would still run.")
     else:
         print("\nEverything checks out. You can run the batch.")
+    return 0
+
+
+def cmd_link(args) -> int:
+    """Work out how the EEG filenames map onto the ADRC participant ids.
+
+    Use this when nobody has told you the mapping yet: it tries every strategy against
+    your real filenames and the sleep-ID crosswalk and shows which one actually fits,
+    so the answer is measured rather than assumed.
+    """
+    from .batch import find_recordings
+    from .linkage import explore_linkage, load_sleep_ids
+    from .metadata import MetadataResolver
+    setup_logging(None)
+    cfg = _load(args)
+    if args.sleep_ids:
+        cfg.data.setdefault("linkage", {})["sleep_ids_csv"] = args.sleep_ids
+
+    if args.codes:
+        codes = [c.strip() for c in args.codes.split(",") if c.strip()]
+    else:
+        files = find_recordings(cfg.input_dir,
+                                pattern=cfg.get("io", "file_glob", "*.edf"),
+                                recursive=bool(cfg.get("io", "recursive", True)))
+        resolver = MetadataResolver(cfg)
+        codes = sorted({resolver.resolve(f).participant for f in files})
+    print(f"\nEEG participant codes found: {len(codes)}")
+    print("  " + ", ".join(codes[:15]) + (" ..." if len(codes) > 15 else ""))
+
+    sleep_csv = cfg.get("linkage", "sleep_ids_csv")
+    if sleep_csv:
+        p = cfg.resolve_path(str(sleep_csv))
+        if p.exists():
+            sleep = load_sleep_ids(p, cfg)
+            print(f"\nCrosswalk {p.name}: {len(sleep)} sleep visit(s), "
+                  f"{sleep['sleep_id'].nunique()} sleep id(s), "
+                  f"{sleep['mapid'].nunique()} ADRC id(s)")
+        else:
+            print(f"\n!! linkage.sleep_ids_csv not found: {p}")
+    else:
+        print("\n!! No linkage.sleep_ids_csv configured — only the strategies that don't "
+              "need the crosswalk can be tested. Pass --sleep-ids /path/to/sleep_IDs.csv.")
+
+    df = explore_linkage(codes, cfg)
+    print("\nHow well each strategy fits your filenames:\n")
+    print(df.to_string(index=False))
+
+    best = df.iloc[0] if len(df) else None
+    print()
+    if best is None or best["matched"] == 0:
+        print("None of the strategies matched anything. Either the crosswalk is missing, "
+              "or the EEG codes relate to the ADRC ids in a way not covered here — in "
+              "which case build a two-column CSV (eeg_code, mapid) and set "
+              "linkage.strategy: crosswalk with linkage.crosswalk_csv.")
+        return 1
+    print(f"Best fit: '{best['strategy']}' matched {best['matched']}/{best['total']} "
+          f"({best['match_pct']}%).")
+    if best["collisions"]:
+        print(f"!! {best['collisions']} code(s) collided onto the same ADRC id — that "
+              "strategy is losing information; do not use it.")
+    print(f"\nTo lock it in, set this in config/config.yaml:\n"
+          f"  linkage:\n    strategy: \"{best['strategy']}\"")
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(args.out, index=False)
+        print(f"\nSaved the comparison to {args.out}")
+        print("   NOTE: that file contains real participant ids. Keep it out of the repo "
+              "(.gitignore already blocks every .csv) and off shared drives.")
     return 0
 
 
@@ -312,6 +381,21 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--no-recursive", dest="recursive", action="store_false")
     pf.add_argument("--set", action="append", metavar="section.key=value")
     pf.set_defaults(func=cmd_preflight)
+
+    lk = sub.add_parser("link",
+                        help="Work out how the EEG filenames map onto the ADRC "
+                             "participant ids (try every strategy, report which fits).")
+    lk.add_argument("--input-dir", default=None, help="Folder of .edf files.")
+    lk.add_argument("--pattern", default=None, help="Glob for the recordings.")
+    lk.add_argument("--sleep-ids", default=None,
+                    help="Path to sleep_IDs.csv (sets linkage.sleep_ids_csv).")
+    lk.add_argument("--codes", default=None,
+                    help="Comma-separated EEG codes to test instead of scanning a folder.")
+    lk.add_argument("--out", default=None, help="Write the comparison table to this CSV.")
+    lk.add_argument("--recursive", dest="recursive", action="store_true", default=None)
+    lk.add_argument("--no-recursive", dest="recursive", action="store_false")
+    lk.add_argument("--set", action="append", metavar="section.key=value")
+    lk.set_defaults(func=cmd_link)
 
     i = sub.add_parser("inspect", help="Show a recording's channels, length and annotations.")
     i.add_argument("file", help="Path to an .edf file.")

@@ -128,6 +128,41 @@ DEFAULTS: Dict[str, Any] = {
         "dose_stage": "N2",
     },
     "performance": {"n_jobs": "auto", "max_workers": 3, "resample_hz": 128.0},
+    "linkage": {
+        "strategy": "auto",
+        "sleep_ids_csv": None,
+        "sleep_id_columns": {"sleep_id": "dem_sid", "mapid": "mapid",
+                             "event": "redcap_event_name"},
+        "sleep_id_zero_pad": 3,
+        "prefix": "SP",
+        "crosswalk_csv": None,
+        "auto_min_match_pct": 60.0,
+    },
+    "cohort": {
+        "adrc_table_csv": None,
+        "id_column": "ID",
+        "visit_date_column": "mri_date",
+        "match": "nearest",
+        "match_window_years": 2.0,
+        "require_within_window": True,
+        "date_formats": ["%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%m/%d/%y"],
+    },
+    "trajectory": {
+        "enabled": True,
+        "stage_variables": ["z_pib", "z_tau", "PACC", "cdrglob"],
+        "clinical_stage": {
+            "enabled": True,
+            "amyloid_column": "z_pib",
+            "amyloid_positive_z": 1.0,
+            "cdr_column": "cdrglob",
+            "labels": ["CN amyloid-", "Preclinical (CN amyloid+)", "MCI (CDR 0.5)",
+                       "Dementia (CDR 1+)"],
+        },
+        "covariates": ["visitage", "SEX", "EDUC"],
+        "min_n": 20,
+        "bootstrap_n": 1000,
+        "correction": "holm",
+    },
     "stats": {
         "enabled": True,
         "primary_stage": "N2",
@@ -147,11 +182,12 @@ DEFAULTS: Dict[str, Any] = {
 
 # Stages that are never analysed even if they appear in the scoring file.
 #
-# LIGHTS is here because ADRC Epoch Report exports open with a run of "L" rows - the
-# lights-on period before lights-out, while the participant is being set up. Those epochs
-# are not scored sleep or scored wake, and they are the noisiest minutes of the night, so
-# they are counted and shown in the stage table but never fitted. If "L" means something
-# else in your lab, remap it in hypnogram.stage_aliases.
+# LIGHTS is here because ADRC Epoch Report exports mark epochs that fall OUTSIDE the
+# lights-off to lights-on window with "L" - i.e. before the participant went to bed and
+# after they got up. Those epochs are deliberately NOT SCORED by the technician, so they
+# carry no stage information at all, and they bracket the recording at both ends. They are
+# counted and shown in the stage table but never fitted. If "L" means something else in
+# your lab, remap it in hypnogram.stage_aliases.
 NON_SLEEP_STAGES = {"UNSCORED", "MOVEMENT", "LIGHTS", "ARTIFACT", "NOTSCORED", "NAN", ""}
 
 
@@ -287,6 +323,13 @@ class Config:
         corr = self.get("stats", "multiple_comparison_correction", "holm")
         if corr is not None and str(corr).lower() not in {"holm", "fdr", "none"}:
             raise ValueError("stats.multiple_comparison_correction must be holm/fdr/null.")
+        from_strategies = ("auto", "direct_mapid", "sleep_id", "sleep_id_padded",
+                           "strip_prefix", "crosswalk", "none")
+        if str(self.get("linkage", "strategy", "auto")).lower() not in from_strategies:
+            raise ValueError(f"linkage.strategy must be one of {from_strategies}.")
+        if str(self.get("cohort", "match", "nearest")) not in {"nearest", "baseline",
+                                                               "first_available"}:
+            raise ValueError("cohort.match must be nearest/baseline/first_available.")
         rs = self.get("performance", "resample_hz", None)
         if rs is not None and float(rs) <= 2 * float(fr[1]):
             raise ValueError(

@@ -99,6 +99,53 @@ def _biomarker_html(bio: Dict[str, Any]) -> str:
     return head + _df_html(bio.get("table"))
 
 
+def _linkage_html(meta: Dict[str, Any]) -> str:
+    if not meta:
+        return "<p class='muted'>Not attempted.</p>"
+    if not meta.get("linked"):
+        return (f"<p class='warn'>{html.escape(str(meta.get('note', 'not linked')))}."
+                + (f" Strategy tried: <code>{html.escape(str(meta.get('strategy')))}</code>, "
+                   f"match rate {meta.get('match_rate')}%."
+                   if meta.get("strategy") else "")
+                + " Run <code>adrc-pipeline link</code> to see which linkage strategy fits "
+                  "your filenames.</p>")
+    out = (f"<p>Linked with strategy <b>{html.escape(str(meta.get('strategy')))}</b> "
+           f"({html.escape(str(meta.get('linkage_note', '')))}) &mdash; "
+           f"<b>{meta.get('match_rate')}%</b> of EEG participant codes matched an ADRC id. "
+           f"{meta.get('n_nights')} night(s) from {meta.get('n_participants')} "
+           f"participant(s) carry participant data.</p>")
+    unmatched = meta.get("unmatched_codes") or []
+    if unmatched:
+        out += (f"<p class='warn'>{len(unmatched)} EEG code(s) did not link and are absent "
+                f"from everything below: {html.escape(str(unmatched[:12]))}"
+                f"{' …' if len(unmatched) > 12 else ''}.</p>")
+    return out
+
+
+def _trajectory_html(traj: Dict[str, Any]) -> str:
+    if not traj or traj.get("note"):
+        return (f"<p class='muted'>{html.escape(str((traj or {}).get('note', 'not run')))}."
+                "</p>")
+    bits: List[str] = []
+    supported = traj.get("biphasic_supported_in") or []
+    if supported:
+        bits.append(
+            "<p class='warn'><b>A biphasic pattern met all three criteria in: "
+            f"{html.escape(', '.join(supported))}.</b> That means both segments of the "
+            "two-lines test were individually significant with opposite signs, and the "
+            "turning point was inside the data and reasonably well located. Read the "
+            "figure before believing it &mdash; and note how many combinations were "
+            "tested.</p>")
+    else:
+        bits.append(
+            "<p>No sleep-stage × disease-axis combination met all three criteria for a "
+            "biphasic relationship (two significant opposite-signed slopes, plus a "
+            "turning point located inside the data). A significant quadratic term alone "
+            "does <b>not</b> count &mdash; see the note below.</p>")
+    bits.append(_df_html(traj.get("table")))
+    return "".join(bits)
+
+
 def _takeaways(st: Dict[str, Any]) -> str:
     bullets: List[str] = []
     comp = st.get("stage_comparison") or {}
@@ -154,6 +201,21 @@ def _takeaways(st: Dict[str, Any]) -> str:
             bullets.append("<b>No biomarker association survived multiple-comparison "
                            "correction</b> at this sample size — read the effect sizes and "
                            "treat this as inconclusive rather than null.")
+    traj = st.get("trajectory") or {}
+    if traj.get("biphasic_supported_in"):
+        bullets.append(
+            "<b>The biphasic hypothesis is supported in "
+            f"{html.escape(', '.join(traj['biphasic_supported_in']))}</b> — both segments "
+            "of the two-lines test significant with opposite signs, and a turning point "
+            "located inside the data. Section 8 has the caveats.")
+    elif isinstance(traj.get("table"), pd.DataFrame) and not traj["table"].empty:
+        bullets.append(
+            "<b>No biphasic relationship met all three criteria</b> in any sleep stage × "
+            "disease axis tested. A significant quadratic term alone does not count; "
+            "section 8 explains why.")
+    elif traj.get("note"):
+        bullets.append(f"Disease-trajectory analysis not run: {html.escape(str(traj['note']))}.")
+
     if not bullets:
         return ("<p class='muted'>Takeaways will populate once a few complete nights have been "
                 "processed.</p>")
@@ -169,6 +231,18 @@ def build_cohort_outputs(cfg: Config, master_df: pd.DataFrame, results: List[Any
     participants_path = str(cfg.resolve_path(participants_csv)) if participants_csv else None
 
     st = S.compute_all(master_df, results, cfg_stats, participants_path)
+
+    # ---- participant characteristics: link, join, and the biphasic trajectory -------
+    # The ADRC cohort table is built by the adrceeg R package and changes rarely, so it
+    # is read here rather than rebuilt. This step links each night to a participant,
+    # date-matches an imaging visit, and runs the disease-trajectory analyses.
+    from .. import cohort as C
+    from .. import trajectory as T
+    analysis_df, link_meta = C.build_analysis_table(master_df, st.get("long"), cfg)
+    st["cohort_link"] = link_meta
+    st["trajectory"] = T.compute_trajectory(
+        analysis_df, cfg.section("trajectory"), st.get("stage_order", []),
+        correct_fn=S.correct)
 
     fig_dir = out_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -193,6 +267,14 @@ def build_cohort_outputs(cfg: Config, master_df: pd.DataFrame, results: List[Any
     _save("settling_sensitivity", (st.get("settling_sensitivity") or {}).get("table"))
     _save("band_sensitivity", (st.get("band_sensitivity") or {}).get("table"))
     _save("biomarkers", (st.get("biomarkers") or {}).get("table"))
+    _save("trajectory", (st.get("trajectory") or {}).get("table"))
+    _save("trajectory_clinical_stages", (st.get("trajectory") or {}).get("clinical_table"))
+    adf = (st.get("trajectory") or {}).get("analysis_df")
+    if isinstance(adf, pd.DataFrame) and not adf.empty:
+        p = out_dir / "analysis_table_with_participant_data.csv"
+        adf.to_csv(p, index=False)
+        paths["analysis_table"] = str(p)
+        info(f"Analysis-ready table (exponent + participant variables): {p}")
     posthoc = (st.get("stage_comparison") or {}).get("posthoc")
     if posthoc:
         _save("stage_comparison_posthoc", pd.DataFrame(posthoc))
@@ -345,6 +427,47 @@ you can see directly whether a conclusion is a property of the brain or of the b
 not the ranking, so between-group conclusions survive. A low correlation means the band choice
 is doing real work and should be pre-registered.</p>
 
+<h2>8. The biphasic hypothesis: does the exponent flatten early and steepen later?</h2>
+<p>The study's central claim is that in Alzheimer's disease the aperiodic exponent is
+<b>flatter early</b> (a shift toward excitation) and <b>steeper later</b>
+(hypoexcitability) &mdash; a U shape against disease severity, not a straight line.</p>
+
+<h3>Linking the EEG to the ADRC participant table</h3>
+<p class='small'>Participant characteristics come from the <b>adrceeg</b> R package, which
+merges the raw ADRC exports into one longitudinal table. Each night is linked to a
+participant, and the imaging visit <b>nearest the recording date</b> is attached, with the
+gap recorded.</p>
+{_linkage_html(st.get('cohort_link') or {})}
+
+<h3>Across the Alzheimer's continuum</h3>
+{_img(figs.get('clinical_stage', ''), out_dir)}
+{_df_html((st.get('trajectory') or {}).get('clinical_table'))}
+<p class='small'>Two contrasts are reported on the ordered stages: a <b>linear trend</b>
+(what a simple "gets worse" hypothesis predicts) and a <b>quadratic contrast</b> (what a
+biphasic hypothesis predicts &mdash; the middle groups differing from both ends in the same
+direction). If the linear trend is strong and the quadratic is not, the data say monotone,
+whatever the framing.</p>
+
+<h3>Against continuous disease severity</h3>
+{_trajectory_html(st.get('trajectory') or {})}
+{_img(figs.get('trajectory', ''), out_dir)}
+<p style='background:#fff8e6;border-left:4px solid #e9a23b;padding:8px 12px;border-radius:4px;font-size:.9rem'>
+<b>Why a significant quadratic term is not enough.</b> The reflex test for a U shape is to
+add a squared term and check its p-value. That test is known to be invalid: it is
+frequently significant for data that is genuinely <i>monotone</i> and merely flattens off
+at one end, so it cannot distinguish "rises then falls" from "rises then stops rising"
+(Simonsohn 2018, <i>Two lines: a valid alternative to the invalid testing of U-shaped
+relationships</i>, AMPPS 1:538&ndash;555). This report therefore requires <b>three</b>
+things before calling a relationship biphasic: both segments of the two-lines test
+individually significant, their slopes of <b>opposite sign</b>, and a turning point that
+sits inside the data with a bootstrap CI narrower than half its range. All models adjust
+for age, sex and education &mdash; age matters especially, because the exponent flattens
+with normal aging, which on its own would manufacture the "flatter early" half of the
+hypothesis.</p>
+<p class='small'>Every model uses <b>one value per participant</b>: a person with two nights
+is averaged, not counted twice. Quadratic p-values are corrected across all sleep-stage ×
+axis combinations tested.</p>
+
 <h2>Limitations &amp; how to read this</h2>
 <ul class='small'>
 <li><b>One channel.</b> There is no spatial information, no ICA, no bad-channel interpolation
@@ -363,7 +486,12 @@ but the honest protection is to name the variables you care about in
 <code>stats.biomarker_columns</code> before you look.</li>
 <li><b>Cross-sectional.</b> An association between the exponent and a biomarker is not evidence
 that either causes the other, and sleep-stage-specific effects can reflect sleep architecture
-differences rather than neural excitability.</li>
+differences rather than neural excitability. The biphasic hypothesis is a claim about a
+<i>trajectory</i>, and a cross-sectional cohort can only ever approximate one by comparing
+different people at different stages &mdash; which also carries survivor and referral bias.</li>
+<li><b>The sleep study and the imaging are not the same day.</b> Each night is matched to
+the nearest imaging visit within a window and the gap is recorded; a large gap weakens any
+inference, especially for a fast-moving marker.</li>
 <li><b>Fit model.</b> A fixed (no-knee) 1/f fit is the default; a knee-mode run is a sensible
 robustness check on sleep data, where slow-wave power is high.</li>
 </ul>

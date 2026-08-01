@@ -6,6 +6,7 @@ incomplete cohort simply produces fewer figures instead of crashing the batch.
 from __future__ import annotations
 
 import os
+import warnings
 from typing import Any, Dict, List, Optional, Sequence
 
 import matplotlib
@@ -430,6 +431,134 @@ def biomarker_figure(bio: Dict[str, Any], out_dir: str, primary_stage: str = "N2
     return p
 
 
+def clinical_stage_figure(traj: Dict[str, Any], out_dir: str,
+                          order: Optional[Sequence[str]] = None) -> Optional[str]:
+    """THE figure for the biphasic hypothesis: exponent across the AD continuum.
+
+    One line per sleep stage across the ordered clinical stages. A biphasic pattern
+    appears as a dip or a peak in the middle of the ordering rather than a straight
+    climb or fall.
+    """
+    clinical = (traj or {}).get("clinical") or []
+    usable = [c for c in clinical if c.get("group_means")]
+    if not usable:
+        return None
+    labels: List[str] = []
+    for c in usable:
+        for g in c.get("groups", []):
+            if g not in labels:
+                labels.append(g)
+    if len(labels) < 3:
+        return None
+
+    fig, ax = plt.subplots(figsize=(9.5, 5.8))
+    x = list(range(len(labels)))
+    for c in _order([u["sleep_stage"] for u in usable], order):
+        rec = next((u for u in usable if u["sleep_stage"] == c), None)
+        if rec is None:
+            continue
+        means = [rec["group_means"].get(g, np.nan) for g in labels]
+        sems = [rec.get("group_sems", {}).get(g, 0.0) for g in labels]
+        ax.errorbar(x, means, yerr=sems, marker="o", markersize=8, linewidth=2.4,
+                    capsize=4, color=_c(c), label=c)
+    ax.set_xticks(x)
+    ax.set_xticklabels([l.replace(" (", "\n(") for l in labels], fontsize=9)
+    ax.set_xlabel("Alzheimer's continuum stage")
+    ax.set_ylabel("Aperiodic exponent")
+    ax.set_title("Aperiodic exponent across the Alzheimer's continuum\n"
+                 "(the biphasic hypothesis predicts a dip early and a rise later, "
+                 "not a straight line)", fontsize=11)
+    lines = []
+    for rec in usable:
+        if rec.get("quadratic_contrast_p") not in (None, ""):
+            lines.append(f"{rec['sleep_stage']}: trend rho={rec.get('linear_trend_rho')} "
+                         f"(p={rec.get('linear_trend_p')}), quadratic p="
+                         f"{rec.get('quadratic_contrast_p')}")
+    if lines:
+        ax.text(0.02, 0.02, "\n".join(lines[:5]), transform=ax.transAxes, va="bottom",
+                fontsize=8.5,
+                bbox=dict(boxstyle="round", facecolor="#eef4f8", edgecolor="#8fb3cc"))
+    ax.legend(fontsize=9, ncol=5, loc="upper right")
+    fig.tight_layout()
+    p = os.path.join(out_dir, "fig_clinical_stage.png")
+    fig.savefig(p, bbox_inches="tight")
+    plt.close(fig)
+    return p
+
+
+def trajectory_figure(traj: Dict[str, Any], out_dir: str, primary_stage: str = "N2",
+                      max_panels: int = 6) -> Optional[str]:
+    """Exponent vs each continuous disease axis, with the fitted curve and the split.
+
+    Each panel draws the participants, a quadratic fit, and the **two fitted line
+    segments** from the two-lines test with the break marked - so a reader can see
+    whether the reversal the statistics claim is actually visible in the cloud of points.
+    """
+    df = (traj or {}).get("analysis_df")
+    results = [r for r in ((traj or {}).get("per_axis") or []) if not r.get("note")]
+    if df is None or getattr(df, "empty", True) or not results:
+        return None
+    prim = [r for r in results if str(r["sleep_stage"]).upper() == str(primary_stage).upper()]
+    chosen = (prim or results)[:max_panels]
+    if not chosen:
+        return None
+
+    n = len(chosen)
+    ncol = min(3, n)
+    nrow = int(np.ceil(n / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(5.2 * ncol, 4.4 * nrow), squeeze=False)
+    for ax, r in zip(axes.ravel(), chosen):
+        sleep_stage, axis = r["sleep_stage"], r["axis"]
+        d = df[df["stage"].astype(str) == sleep_stage]
+        if "mapid" in d.columns:
+            d = d.groupby("mapid", as_index=False)[[axis, "exponent"]].mean()
+        x = _num(d[axis]).to_numpy(dtype=float)
+        y = _num(d["exponent"]).to_numpy(dtype=float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        x, y = x[ok], y[ok]
+        ax.scatter(x, y, s=42, alpha=0.75, color=_c(sleep_stage), edgecolor="white",
+                   zorder=3)
+        if len(x) >= 6 and np.std(x) > 0:
+            xs = np.linspace(x.min(), x.max(), 100)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    a, b, c0 = np.polyfit(x, y, 2)
+                ax.plot(xs, a * xs ** 2 + b * xs + c0, "-", color="#22333b",
+                        linewidth=2, label="quadratic fit", zorder=4)
+            except Exception:
+                pass
+        tl = r.get("two_lines", {})
+        bp = tl.get("breakpoint", "")
+        if bp not in ("", None) and len(x) >= 8:
+            bp = float(bp)
+            ax.axvline(bp, color="#e07a5f", linestyle="--", alpha=0.8,
+                       label=f"break at {bp:.2f}", zorder=2)
+            for mask, lab in ((x <= bp, None), (x > bp, None)):
+                if mask.sum() >= 3 and np.std(x[mask]) > 0:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        z = np.polyfit(x[mask], y[mask], 1)
+                    xr = np.linspace(x[mask].min(), x[mask].max(), 20)
+                    ax.plot(xr, z[0] * xr + z[1], "-", color="#e07a5f", linewidth=2.4,
+                            alpha=0.9, zorder=5, label=lab)
+        verdict = "biphasic supported" if r.get("supports_biphasic") else "not biphasic"
+        ax.set_title(f"{sleep_stage} vs {axis}  (n={r['n_participants']})\n"
+                     f"{tl.get('shape') or 'no reversal'} — {verdict}", fontsize=10)
+        ax.set_xlabel(axis)
+        ax.set_ylabel("Aperiodic exponent")
+        ax.legend(fontsize=8, loc="best")
+    for ax in axes.ravel()[n:]:
+        ax.axis("off")
+    fig.suptitle("Aperiodic exponent vs disease severity — is the relationship biphasic?",
+                 fontsize=13)
+    fig.tight_layout()
+    p = os.path.join(out_dir, "fig_trajectory.png")
+    fig.savefig(p, bbox_inches="tight")
+    plt.close(fig)
+    return p
+
+
 def build_all(st: Dict[str, Any], results: List[Any], out_dir: str) -> Dict[str, str]:
     long = st.get("long")
     order = st.get("stage_order")
@@ -449,5 +578,8 @@ def build_all(st: Dict[str, Any], results: List[Any], out_dir: str) -> Dict[str,
                                                     out_dir, order),
         "biomarkers": biomarker_figure(st.get("biomarkers") or {}, out_dir,
                                        st.get("primary_stage", "N2")),
+        "clinical_stage": clinical_stage_figure(st.get("trajectory") or {}, out_dir, order),
+        "trajectory": trajectory_figure(st.get("trajectory") or {}, out_dir,
+                                        st.get("primary_stage", "N2")),
     }
     return {k: v for k, v in figs.items() if v}

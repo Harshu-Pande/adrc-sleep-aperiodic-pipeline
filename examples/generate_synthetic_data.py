@@ -79,9 +79,17 @@ def add_peak(x: np.ndarray, sfreq: float, freq: float, amplitude: float,
     return x + amplitude * envelope * np.sin(2 * np.pi * freq * t + phase)
 
 
-def make_stage_series(n: int, sfreq: float, stage: str, rng: np.random.Generator) -> np.ndarray:
-    """A full-length signal with the spectral character of one sleep stage, in uV."""
-    x = pink_noise(n, sfreq, STAGE_EXPONENTS.get(stage, 1.2), rng)
+def make_stage_series(n: int, sfreq: float, stage: str, rng: np.random.Generator,
+                      exponent_offsets: Optional[Dict[str, float]] = None) -> np.ndarray:
+    """A full-length signal with the spectral character of one sleep stage, in uV.
+
+    ``exponent_offsets`` shifts a stage's exponent for THIS participant. That is what
+    lets a synthetic cohort carry a known relationship between a biomarker and the
+    exponent - so the trajectory analysis can be tested against an answer we planted,
+    rather than against whatever the noise happens to look like.
+    """
+    exp = STAGE_EXPONENTS.get(stage, 1.2) + float((exponent_offsets or {}).get(stage, 0.0))
+    x = pink_noise(n, sfreq, max(0.05, exp), rng)
     for freq, amp in STAGE_PEAKS.get(stage, []):
         x = add_peak(x, sfreq, freq, amp, rng)
     x = x - float(np.mean(x))
@@ -100,9 +108,11 @@ def make_hypnogram(n_epochs: int, rng: np.random.Generator,
     cycles with N3 loaded early and REM loaded late (which is what makes the
     across-night analyses meaningful on synthetic data).
 
-    ``lights_epochs`` reproduces the run of ``L`` rows that real ADRC Epoch Reports
-    open with - the period before lights-out while the participant is being set up.
-    Those are not sleep and not scored wake, and the pipeline must exclude them.
+    ``lights_epochs`` reproduces the ``L`` rows real ADRC Epoch Reports carry: epochs
+    outside the lights-off to lights-on window, which the technician deliberately leaves
+    unscored. They bracket the recording at BOTH ends - before the participant went to
+    bed and after they got up - so they are written at both ends here too, and the
+    pipeline must exclude them from every fit.
     """
     stages: List[str] = ["L"] * int(lights_epochs)
     # 10 minutes of wake before sleep onset
@@ -130,11 +140,17 @@ def make_hypnogram(n_epochs: int, rng: np.random.Generator,
             plan[int(rng.integers(0, len(plan)))] = "M"
         stages += plan
         cycle += 1
-    return stages[:n_epochs]
+    stages = stages[:n_epochs]
+    # "L" also closes the file: the person got up and the technician stopped scoring.
+    tail = min(int(lights_epochs), max(0, len(stages) - int(lights_epochs) - 4))
+    if tail:
+        stages[-tail:] = ["L"] * tail
+    return stages
 
 
 def assemble_night(stages: Sequence[str], sfreq: float, epoch_sec: float,
-                   rng: np.random.Generator) -> np.ndarray:
+                   rng: np.random.Generator,
+                   exponent_offsets: Optional[Dict[str, float]] = None) -> np.ndarray:
     """Build the continuous signal from the stage sequence.
 
     Each stage gets its own full-length series; the night is a weighted blend of them
@@ -146,7 +162,8 @@ def assemble_night(stages: Sequence[str], sfreq: float, epoch_sec: float,
     ep = int(round(epoch_sec * sfreq))
     n = n_epochs * ep
     unique = sorted(set(stages))
-    series = {s: make_stage_series(n, sfreq, s, rng) for s in unique}
+    series = {s: make_stage_series(n, sfreq, s, rng, exponent_offsets)
+              for s in unique}
 
     weights = np.zeros((len(unique), n), dtype=float)
     index = {s: i for i, s in enumerate(unique)}
@@ -310,7 +327,10 @@ def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7
                    sfreq: float = 128.0, epoch_sec: float = 30.0, seed: int = 0,
                    scoring_suffix: str = "_EpochReport.xlsx", label_style: str = "aasm",
                    channel: str = DEFAULT_CHANNEL,
-                   start_clock: str = "22:45:11") -> Tuple[Path, Path, List[str]]:
+                   start_clock: str = "22:45:11",
+                   exponent_offsets: Optional[Dict[str, float]] = None,
+                   stem: Optional[str] = None,
+                   date: Optional[datetime] = None) -> Tuple[Path, Path, List[str]]:
     """Write one night's .edf plus its scoring file. Returns (edf, scoring, stages)."""
     rng = np.random.default_rng(seed)
     out_dir = Path(out_dir)
@@ -318,15 +338,16 @@ def make_recording(out_dir: Path, participant: str, night: int, hours: float = 7
 
     n_epochs = int(round(hours * 3600 / epoch_sec))
     stages = make_hypnogram(n_epochs, rng, epoch_sec)
-    signal = assemble_night(stages, sfreq, epoch_sec, rng)
+    signal = assemble_night(stages, sfreq, epoch_sec, rng, exponent_offsets)
     signal = inject_artifacts(signal, sfreq, stages, epoch_sec, rng)
 
     # The default start time is late enough that even a short test night crosses
     # midnight - which is the case the clock-unwrapping code has to get right.
     hh, mm, ss = (int(v) for v in start_clock.split(":"))
-    start = datetime(2026, 3, 14, hh, mm, ss)
+    day = date or datetime(2026, 3, 14)
+    start = datetime(day.year, day.month, day.day, hh, mm, ss)
 
-    stem = f"{participant}_N{night}"
+    stem = stem or f"{participant}_N{night}"
     edf_path = out_dir / f"{stem}.edf"
     scoring_path = out_dir / f"{stem}{scoring_suffix}"
     write_edf(edf_path, signal, sfreq, channel, start,
@@ -363,6 +384,78 @@ def generate_cohort(out_dir: str | Path, n_participants: int = 3, nights: int = 
                          apoe4=int(rng.integers(0, 2))))
     if write_participants_csv:
         pd.DataFrame(rows).to_csv(out_dir / "participants.csv", index=False)
+    return out_dir
+
+
+def generate_adrc_cohort(out_dir: str | Path, n_participants: int = 40,
+                         hours: float = 1.5, sfreq: float = 128.0, seed: int = 0,
+                         biphasic_amplitude: float = 0.45,
+                         biphasic_stage: str = "N2") -> Path:
+    """A synthetic ADRC-style study with a KNOWN biphasic exponent-vs-amyloid relationship.
+
+    Writes what the real study has, in the real shapes:
+
+    * ``edf/SP###_N1.edf`` + ``scoring/SP###_N1_EpochReport.xlsx`` per participant;
+    * ``sleep_IDs.csv`` - the dem_sid / redcap_event_name / mapid crosswalk;
+    * ``ADRC_eeg.csv`` - the cohort table the adrceeg R package produces, with the same
+      column names (ID, mri_date, visitage, SEX, EDUC, cdrglob, cdr_bin, apoe*, z_pib,
+      z_tau, z_cort_sig, z_hippvol, PACC).
+
+    The planted truth: the ``biphasic_stage`` exponent follows a **U** in amyloid -
+    lowest (flattest) at intermediate amyloid, higher at both ends - so the trajectory
+    analysis can be checked against an answer that was actually put into the signals
+    rather than against noise. ``biphasic_amplitude = 0`` plants a flat relationship
+    instead, which is the negative control.
+    """
+    out_dir = Path(out_dir)
+    edf_dir = out_dir / "edf"
+    scoring_dir = out_dir / "scoring"
+    edf_dir.mkdir(parents=True, exist_ok=True)
+    scoring_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+
+    sleep_rows, adrc_rows = [], []
+    for i in range(1, n_participants + 1):
+        sid = i                                     # dem_sid
+        mapid = f"{90000 + i * 7:05d}"              # 5-digit ADRC id
+        amyloid = float(rng.uniform(-1.0, 4.0))     # z_pib: the disease axis
+
+        # THE PLANTED TRUTH: a U in amyloid, minimum at z = 1.5
+        offset = biphasic_amplitude * ((amyloid - 1.5) ** 2 / 6.25 - 0.5)
+        offsets = {biphasic_stage: offset}
+
+        # sleep study date, and an imaging visit a few months either side of it
+        sleep_day = datetime(2024, 1, 1) + timedelta(days=int(rng.integers(0, 700)))
+        mri_day = sleep_day + timedelta(days=int(rng.integers(-200, 200)))
+
+        stem = f"SP{sid:03d}_N1"
+        make_recording(edf_dir, f"SP{sid:03d}", 1, hours=hours, sfreq=sfreq,
+                       seed=seed * 977 + i, exponent_offsets=offsets,
+                       stem=stem, date=sleep_day)
+        (scoring_dir / f"{stem}_EpochReport.xlsx").write_bytes(
+            (edf_dir / f"{stem}_EpochReport.xlsx").read_bytes())
+        (edf_dir / f"{stem}_EpochReport.xlsx").unlink()
+
+        sleep_rows.append(dict(dem_sid=sid, redcap_event_name="baseline_arm_1", mapid=mapid))
+
+        cdr = 0.0 if amyloid < 2.2 else float(rng.choice([0.0, 0.5, 1.0], p=[.3, .5, .2]))
+        adrc_rows.append(dict(
+            ID=mapid, mri_date=mri_day.strftime("%m/%d/%Y"), visit=1, visit_num=1,
+            max_visit=1, EDUC=int(rng.integers(10, 21)),
+            SEX=("F" if rng.random() < 0.55 else "M"),
+            visitage=round(float(rng.uniform(62, 88)), 1),
+            cdrglob=cdr, cdr_bin=int(cdr > 0),
+            apoe=str(rng.choice(["33", "34", "23", "44"])),
+            apoe_bin=int(rng.random() < 0.35), apoe_e4_count=int(rng.integers(0, 3)),
+            z_pib=round(amyloid, 4),
+            z_tau=round(float(amyloid * 0.6 + rng.normal(0, 0.6)), 4),
+            z_cort_sig=round(float(-amyloid * 0.4 + rng.normal(0, 0.8)), 4),
+            z_hippvol=round(float(-amyloid * 0.3 + rng.normal(0, 0.8)), 4),
+            PACC=round(float(-amyloid * 0.5 + rng.normal(0, 0.7)), 4),
+        ))
+
+    pd.DataFrame(sleep_rows).to_csv(out_dir / "sleep_IDs.csv", index=False)
+    pd.DataFrame(adrc_rows).to_csv(out_dir / "ADRC_eeg.csv", index=False)
     return out_dir
 
 
