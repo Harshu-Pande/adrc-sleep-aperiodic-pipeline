@@ -174,15 +174,58 @@ values become group comparisons. See `config/participants_example.csv`.
 
 ## A4b. Connecting the ADRC participant data
 
-The clinical / imaging / cognition table is built by the separate **adrceeg** R package,
-not by this pipeline. Run it when the ADRC export changes (which is rarely):
+There are **two ways** to hand over the clinical / imaging / cognition data, and the
+pipeline works out which one it got. Use whichever suits you.
+
+### Option 1 (simplest): give it the folder of raw ADRC exports
+
+Point `cohort.adrc_table_csv` at the **folder** holding the exports — the same folder the
+R package would read:
+
+```yaml
+cohort:
+  adrc_table_csv: "/path/to/ADRC participant characteristics data"
+# sleep_IDs.csv normally lives in that same folder, so this can be left blank:
+linkage:
+  sleep_ids_csv: null
+```
+
+In the GUI, this is box 4 — press **Choose ADRC folder…** and pick it. The pipeline
+merges the exports in Python (a faithful port of the R package's table-building stage)
+and prints exactly what it found before doing anything else.
+
+The files it looks for:
+
+| File | Gives you |
+|---|---|
+| `sleep_IDs.csv` | ★ who had a sleep EEG, and the `dem_sid → mapid` crosswalk everything links through |
+| `b4_cdr.csv` | CDR global, the impaired/unimpaired split, MMSE — also defines the control group the biomarkers are z-scored against |
+| `mri_3t.csv` | cortical thickness, hippocampal volume, and the imaging-visit dates the table is built on |
+| `pib.csv` | amyloid — the primary marker |
+| `tau.csv` | tau |
+| `fdg.csv` | FDG metabolism |
+| `demographics.csv` | education, sex, birth date → age, and the covariates in every adjusted model |
+| `apoe.csv` | APOE genotype, e4 carrier and dosage |
+| `psychometrics.csv` | PACC cognition |
+| `ADRC_BAG.csv` | brain-age gap |
+
+> **You do not need all of them.** Every file is optional. Whatever is missing is named
+> in the log along with the analysis it costs you, and the run continues. Only
+> `sleep_IDs.csv` really matters — without it nothing can be linked to a recording. If
+> `mri_3t.csv` is absent the pipeline falls back to PET sessions, then to clinical
+> visits, for the visit dates, and says which it used.
+
+### Option 2: give it the R package's combined table
+
+If your mentor's workflow is R and you would rather that stay the source of truth, run
+the **adrceeg** package first:
 
 1. open `adrceeg.Rproj` in RStudio,
 2. put the ADRC CSV exports in its `data/` folder,
 3. open `run_analysis.R` and click **Source**.
 
 It writes `outputs/ADRC_eeg.csv` — one row per imaging visit, for the sleep-EEG
-participants only. Then point this pipeline at it:
+participants only. Point this pipeline at that **file** instead of a folder:
 
 ```yaml
 cohort:
@@ -190,6 +233,9 @@ cohort:
 linkage:
   sleep_ids_csv: "/path/to/sleep_IDs.csv"
 ```
+
+Both routes produce the same column names, so nothing downstream changes. Option 2 keeps
+one implementation of the science; option 1 means the GUI works on a machine with no R.
 
 ### Finding out how the ids link — do this before anything else
 

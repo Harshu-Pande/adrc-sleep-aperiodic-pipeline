@@ -164,6 +164,11 @@ DEFAULTS: Dict[str, Any] = {
         "require_within_window": True,
         "date_formats": ["%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%m/%d/%y"],
     },
+    "preflight": {
+        # Recordings shorter than this are flagged. Set to 0 when rehearsing on a
+        # deliberately short synthetic dump, so the report shows real problems only.
+        "min_expected_hours": 1.0,
+    },
     "trajectory": {
         "enabled": True,
         # PRIMARY: the directional predictions from Ranasinghe et al. 2025, expressed

@@ -290,13 +290,27 @@ SP002,78,M,MCI,0.5,25,positive,74.6,3.11,1</code></pre>
 <p>Numeric columns become correlations with the exponent; text columns with a handful of values become group comparisons. See <code>config/participants_example.csv</code>.</p>
 <blockquote><p><strong>Name your variables in advance.</strong> Set <code>stats.biomarker_columns</code> and <code>stats.group_columns</code> to the ones you care about <em>before</em> you look at the results. The auto-detection is for exploration; a pre-specified list is what makes the p-values mean something.</p></blockquote>
 <h2 id="setup--a4b-connecting-the-adrc-participant-data">A4b. Connecting the ADRC participant data</h2>
-<p>The clinical / imaging / cognition table is built by the separate <strong>adrceeg</strong> R package, not by this pipeline. Run it when the ADRC export changes (which is rarely):</p>
+<p>There are <strong>two ways</strong> to hand over the clinical / imaging / cognition data, and the pipeline works out which one it got. Use whichever suits you.</p>
+<h3 id="setup--option-1-simplest-give-it-the-folder-of-raw-adrc-exports">Option 1 (simplest): give it the folder of raw ADRC exports</h3>
+<p>Point <code>cohort.adrc_table_csv</code> at the <strong>folder</strong> holding the exports — the same folder the R package would read:</p>
+<pre><code>cohort:
+  adrc_table_csv: &quot;/path/to/ADRC participant characteristics data&quot;
+# sleep_IDs.csv normally lives in that same folder, so this can be left blank:
+linkage:
+  sleep_ids_csv: null</code></pre>
+<p>In the GUI, this is box 4 — press <strong>Choose ADRC folder…</strong> and pick it. The pipeline merges the exports in Python (a faithful port of the R package's table-building stage) and prints exactly what it found before doing anything else.</p>
+<p>The files it looks for:</p>
+<table><thead><tr><th>File</th><th>Gives you</th></tr></thead><tbody><tr><td><code>sleep_IDs.csv</code></td><td>★ who had a sleep EEG, and the <code>dem_sid → mapid</code> crosswalk everything links through</td></tr><tr><td><code>b4_cdr.csv</code></td><td>CDR global, the impaired/unimpaired split, MMSE — also defines the control group the biomarkers are z-scored against</td></tr><tr><td><code>mri_3t.csv</code></td><td>cortical thickness, hippocampal volume, and the imaging-visit dates the table is built on</td></tr><tr><td><code>pib.csv</code></td><td>amyloid — the primary marker</td></tr><tr><td><code>tau.csv</code></td><td>tau</td></tr><tr><td><code>fdg.csv</code></td><td>FDG metabolism</td></tr><tr><td><code>demographics.csv</code></td><td>education, sex, birth date → age, and the covariates in every adjusted model</td></tr><tr><td><code>apoe.csv</code></td><td>APOE genotype, e4 carrier and dosage</td></tr><tr><td><code>psychometrics.csv</code></td><td>PACC cognition</td></tr><tr><td><code>ADRC_BAG.csv</code></td><td>brain-age gap</td></tr></tbody></table>
+<blockquote><p><strong>You do not need all of them.</strong> Every file is optional. Whatever is missing is named in the log along with the analysis it costs you, and the run continues. Only <code>sleep_IDs.csv</code> really matters — without it nothing can be linked to a recording. If <code>mri_3t.csv</code> is absent the pipeline falls back to PET sessions, then to clinical visits, for the visit dates, and says which it used.</p></blockquote>
+<h3 id="setup--option-2-give-it-the-r-packages-combined-table">Option 2: give it the R package's combined table</h3>
+<p>If your mentor's workflow is R and you would rather that stay the source of truth, run the <strong>adrceeg</strong> package first:</p>
 <ol><li>open <code>adrceeg.Rproj</code> in RStudio,</li><li>put the ADRC CSV exports in its <code>data/</code> folder,</li><li>open <code>run_analysis.R</code> and click <strong>Source</strong>.</li></ol>
-<p>It writes <code>outputs/ADRC_eeg.csv</code> — one row per imaging visit, for the sleep-EEG participants only. Then point this pipeline at it:</p>
+<p>It writes <code>outputs/ADRC_eeg.csv</code> — one row per imaging visit, for the sleep-EEG participants only. Point this pipeline at that <strong>file</strong> instead of a folder:</p>
 <pre><code>cohort:
   adrc_table_csv: &quot;/path/to/adrceeg/outputs/ADRC_eeg.csv&quot;
 linkage:
   sleep_ids_csv: &quot;/path/to/sleep_IDs.csv&quot;</code></pre>
+<p>Both routes produce the same column names, so nothing downstream changes. Option 2 keeps one implementation of the science; option 1 means the GUI works on a machine with no R.</p>
 <h3 id="setup--finding-out-how-the-ids-link-do-this-before-anything-else">Finding out how the ids link — do this before anything else</h3>
 <p>The EEG filenames and the ADRC ids are two different numbering schemes, bridged by <code>sleep_IDs.csv</code>. <strong>Which scheme the filenames use has not been confirmed</strong>, so rather than guessing, measure it:</p>
 <pre><code>./scripts/run.sh link --input-dir /path/to/nights --sleep-ids /path/to/sleep_IDs.csv</code></pre>

@@ -71,3 +71,13 @@ Thumbs.db
 !tests/fixtures/
 !config/manifest_example.csv
 !config/participants_example.csv
+
+# Rehearsal data built by ../synthetic-test-dump/make_test_dump.py. The EEG is invented
+# but the exponents are a function of real participants' amyloid and CDR, so the files
+# encode real clinical data. Blocked here as defence in depth - the generator already
+# refuses to write inside a git working tree.
+synthetic-test-dump/
+dump/
+*.edf
+*.xlsx
+!config/*_example.xlsx

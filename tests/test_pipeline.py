@@ -481,3 +481,172 @@ def test_master_column_ordering():
     df = pd.DataFrame([{"zzz": 1, "participant": "SP001", "subject_id": "SP001_N1"}])
     out = order_master_columns(df)
     assert list(out.columns)[:2] == ["subject_id", "participant"]
+
+
+# ---------------------------------------------------------------------------
+# the GUI's four boxes, checked without a display
+# ---------------------------------------------------------------------------
+_SAID: list = []
+
+
+def _stub_tk(monkeypatch):
+    """Install a fake tkinter so the GUI can be built on a headless machine.
+
+    The point is not to test tkinter; it is that the four Run-tab boxes must reach the
+    right config keys. A typo there means the user drops a folder into the GUI and the
+    pipeline silently ignores it - which no amount of testing the pipeline itself catches.
+    """
+    import sys, types
+    from unittest.mock import MagicMock
+
+    _SAID.clear()
+
+    class W(MagicMock):
+        def __init__(self, *a, **k):
+            super().__init__()
+            self._text = k.get("value", "")
+
+        def pack(self, *a, **k): pass
+        def grid(self, *a, **k): pass
+        def pack_propagate(self, *a, **k): pass
+        def bind(self, *a, **k): pass
+
+        def config(self, *a, **k):
+            # Remember what the GUI tried to display so a test can assert on the words.
+            # Kept in a plain module-level list: MagicMock turns any attribute we set
+            # into another Mock, which would silently swallow the text.
+            if "text" in k:
+                _SAID.append(str(k["text"]))
+
+        def configure(self, *a, **k): pass
+        def yview(self, *a, **k): pass
+        def xview(self, *a, **k): pass
+        def bbox(self, *a, **k): return (0, 0, 10, 10)
+        def create_window(self, *a, **k): return 1
+        def winfo_children(self, *a, **k): return []
+        def get(self, *a, **k): return self._text
+        def set(self, v, *a, **k): self._text = v
+        def insert(self, *a, **k): self._text = str(a[-1]) if a else ""
+        def delete(self, *a, **k): self._text = ""
+
+    tk = types.ModuleType("tkinter")
+    for name in ("Frame", "Label", "Button", "Entry", "Text", "Checkbutton", "StringVar",
+                 "IntVar", "DoubleVar", "BooleanVar", "Tk", "Toplevel", "Scrollbar",
+                 "Canvas", "LabelFrame"):
+        setattr(tk, name, W)
+    tk.END = "end"
+    ttk = types.ModuleType("tkinter.ttk")
+    for name in ("Notebook", "Frame", "Combobox", "Progressbar", "Style", "Treeview",
+                 "Scrollbar", "LabelFrame", "Label", "Button", "Entry", "Checkbutton",
+                 "Separator"):
+        setattr(ttk, name, W)
+    for mod, obj in (("tkinter", tk), ("tkinter.ttk", ttk),
+                     ("tkinter.filedialog", MagicMock()),
+                     ("tkinter.messagebox", MagicMock()),
+                     ("tkinter.scrolledtext", MagicMock())):
+        monkeypatch.setitem(sys.modules, mod, obj)
+    return W
+
+
+def _gui_app(monkeypatch, tmp_path):
+    W = _stub_tk(monkeypatch)
+    import importlib
+    from adrc_aperiodic import gui as _gui
+    gui = importlib.reload(_gui)
+    root = W()
+    root.tk = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    return gui.App(root, None)
+
+
+def test_gui_boxes_reach_the_config_keys_the_pipeline_reads(monkeypatch, tmp_path):
+    """Each Run-tab box must land on the setting the pipeline actually consumes."""
+    app = _gui_app(monkeypatch, tmp_path)
+    adrc = tmp_path / "adrc"
+    adrc.mkdir()
+    (adrc / "sleep_IDs.csv").write_text("dem_sid,redcap_event_name,mapid\n1,b,90007\n")
+    (adrc / "b4_cdr.csv").write_text("ID,TESTDATE,cdr\n90007,2024-01-01,0\n")
+
+    app.input_dir = str(tmp_path / "eeg")
+    app.scoring_entry.insert(0, f"{tmp_path / 'scoring'}; {tmp_path / 'more'}")
+    app.output_entry.delete(0, "end")
+    app.output_entry.insert(0, str(tmp_path / "out"))
+    app.adrc_entry.insert(0, str(adrc))
+
+    cfg = app._apply_settings()
+    assert cfg.get("io", "input_dir") == str(tmp_path / "eeg")
+    assert cfg.get("io", "output_dir") == str(tmp_path / "out")
+    assert cfg.get("hypnogram", "search_dirs") == [str(tmp_path / "scoring"),
+                                                   str(tmp_path / "more")]
+    assert cfg.get("cohort", "adrc_table_csv") == str(adrc)
+    # the crosswalk ships inside the ADRC export, so pointing at the folder is enough
+    assert cfg.get("linkage", "sleep_ids_csv") == str(adrc)
+
+
+def test_gui_reports_a_cleared_number_box_instead_of_crashing(monkeypatch, tmp_path):
+    """A user who empties a numeric setting should get a sentence naming the field,
+    not a Python traceback in a dialog."""
+    app = _gui_app(monkeypatch, tmp_path)
+    app.input_dir = str(tmp_path)
+    key = next(k for k, (kind, _) in app.vars.items() if k.startswith("fooof.freq_range."))
+    app.vars[key][1].set("")
+    with pytest.raises(ValueError, match=key):
+        app._apply_settings()
+
+
+def test_gui_says_what_an_adrc_folder_is_missing(monkeypatch, tmp_path):
+    """Selecting a partial ADRC export must name the missing files immediately, not
+    six hours later at the end of a batch."""
+    app = _gui_app(monkeypatch, tmp_path)
+    adrc = tmp_path / "partial"
+    adrc.mkdir()
+    (adrc / "sleep_IDs.csv").write_text("dem_sid,redcap_event_name,mapid\n1,b,90007\n")
+    (adrc / "b4_cdr.csv").write_text("ID,TESTDATE,cdr\n90007,2024-01-01,0\n")
+    app._describe_adrc(str(adrc))
+    said = " ".join(_SAID)
+    assert "pib.csv" in said and "Missing" in said
+
+
+def test_persyst_export_pairs_with_the_only_scoring_file_it_could_have(base_cfg, tmp_path):
+    """A raw Persyst export is named for its timestamp, so its night is a guess - and
+    every {night}-bearing search pattern is therefore looking for the WRONG night.
+
+    If the participant has exactly one scoring file, pairing with it is the only sane
+    reading. Dropping the recording instead (which is what happened before) silently
+    loses a night for a naming reason that has nothing to do with the data.
+    """
+    from adrc_aperiodic.hypnogram import find_hypnogram_file
+    folder = tmp_path / "SP124_A1"
+    (folder / "SP124_A1_EDF" / "raw").mkdir(parents=True)
+    edf = folder / "SP124_A1_EDF" / "raw" / "20231024_164924_0002_Export.edf"
+    edf.write_bytes(b"0" * 16)
+    (folder / "SP124_A1_Reports").mkdir()
+    scoring = folder / "SP124_A1_Reports" / "SP124_N2_EpochReport.xlsx"   # night 2, not 1
+    scoring.write_bytes(b"0" * 16)
+
+    base_cfg.data["io"]["input_dir"] = str(tmp_path)
+    pair = find_hypnogram_file(edf, "SP124", base_cfg, night="1", night_known=False)
+    assert pair.path == scoring
+    assert pair.assumed, "a pairing made on an assumption must say so"
+    assert "ONLY scoring file" in pair.note
+
+    # and with the night actually known, the wrong night must NOT be handed over
+    strict = find_hypnogram_file(edf, "SP124", base_cfg, night="1", night_known=True)
+    assert strict.path is None
+
+
+def test_an_unnamed_export_refuses_to_guess_between_two_nights(base_cfg, tmp_path):
+    """Two candidate nights and no night in the filename is not a puzzle to solve by
+    sort order - handing a recording the wrong night's scoring is the worst failure
+    this module has, because the result looks entirely plausible."""
+    from adrc_aperiodic.hypnogram import find_hypnogram_file
+    folder = tmp_path / "SP180_A1"
+    (folder / "raw").mkdir(parents=True)
+    edf = folder / "raw" / "20231024_164924_0002_Export.edf"
+    edf.write_bytes(b"0" * 16)
+    for n in (1, 2):
+        (folder / f"SP180_N{n}_EpochReport.xlsx").write_bytes(b"0" * 16)
+
+    base_cfg.data["io"]["input_dir"] = str(tmp_path)
+    pair = find_hypnogram_file(edf, "SP180", base_cfg, night="1", night_known=False)
+    assert pair.path is None
+    assert pair.ambiguous and "Refusing to guess" in pair.note

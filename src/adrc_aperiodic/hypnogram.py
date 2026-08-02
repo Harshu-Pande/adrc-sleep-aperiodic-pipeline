@@ -116,6 +116,9 @@ class PairResult:
     note: str = ""
     candidates: List[Path] = field(default_factory=list)
     ambiguous: bool = False
+    # True when the pairing rests on an assumption (e.g. the recording never said which
+    # night it is, and only one scoring file existed). Paired, but worth a human's eye.
+    assumed: bool = False
 
     def __bool__(self) -> bool:
         return self.path is not None
@@ -184,7 +187,7 @@ def _owner_stem(candidate: Path, stems: Sequence[str]) -> Optional[str]:
 
 def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
                         explicit: Optional[str] = None, night: str = "",
-                        visit: str = "") -> PairResult:
+                        visit: str = "", night_known: bool = True) -> PairResult:
     """Locate the scoring file for one recording.
 
     Order of preference: an explicit path (from the manifest) wins; then each pattern in
@@ -223,7 +226,17 @@ def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
     # Reject anything that demonstrably belongs to a different recording.
     owned = [p for p in index if (_owner_stem(p, stems) or stem) == stem]
 
-    for pattern in (hyp.get("file_patterns") or []):
+    patterns = list(hyp.get("file_patterns") or [])
+    if not night_known:
+        # The night number is a GUESS (a Persyst export is named for its timestamp), so
+        # any pattern containing {night} is searching for a night we invented. Left in,
+        # it will happily match SP180_N1_EpochReport.xlsx for a recording that might be
+        # night 2 - and produce a completely plausible, completely wrong result. Drop
+        # those patterns and fall through to the explicit "only file for this
+        # participant" rule below, which at least announces its assumption.
+        patterns = [q for q in patterns if "{night}" not in str(q)]
+
+    for pattern in patterns:
         filled = str(pattern).format(stem=stem, participant=participant or stem,
                                      night=night or "*", visit=visit or "*")
         matches = [p for p in owned if fnmatch(_norm(p.name), _norm(filled))]
@@ -238,6 +251,31 @@ def find_hypnogram_file(edf_path: str | Path, participant: str, cfg: Config,
                           note=(f"{len(matches)} files matched {pattern!r}; used "
                                 f"{matches[0].name}. Others: "
                                 f"{', '.join(m.name for m in matches[1:4])}"))
+
+    # ---- last resort: the recording never said which night it is ----------------
+    # A raw Persyst export is named for its timestamp (20181129_091350_0001_Export.edf),
+    # so the night can only be guessed - and every {night}-bearing pattern above will
+    # have looked for the WRONG night. If this participant's folder contains exactly one
+    # scoring file, pairing with it is the only sane reading, and far better than
+    # dropping the recording. Two or more and we refuse to guess, because handing a
+    # recording the wrong night's scoring is the single worst failure this module has.
+    if (not night or not night_known) and participant:
+        near = [p for p in owned
+                if _norm(p.name).startswith(_norm(participant))
+                and p.suffix.lower() in {".xlsx", ".xls", ".csv"}]
+        if len(near) == 1:
+            return PairResult(path=near[0], assumed=True,
+                              note=(f"the recording filename carries no night, and "
+                                    f"{near[0].name} is the ONLY scoring file for "
+                                    f"{participant} - paired on that basis. Check it."))
+        if len(near) > 1:
+            return PairResult(candidates=near, ambiguous=True,
+                              note=(f"the recording filename carries no night, and "
+                                    f"{participant} has {len(near)} scoring files "
+                                    f"({', '.join(p.name for p in near[:4])}). Refusing "
+                                    "to guess which night this recording is - name the "
+                                    "file, or pair it in a manifest CSV."))
+
     n_seen = len(index)
     n_owned = len(owned)
     return PairResult(note=(
@@ -408,12 +446,18 @@ def embedded_stages_present(raw: mne.io.BaseRaw, cfg: Config) -> bool:
 
 def attach_stages(raw: mne.io.BaseRaw, cfg: Config, edf_path: str | Path,
                   participant: str = "", explicit_path: Optional[str] = None,
-                  night: str = "", visit: str = ""
+                  night: str = "", visit: str = "", night_known: bool = True
                   ) -> Tuple[mne.io.BaseRaw, StageInfo]:
     """Attach canonical sleep stages to ``raw`` as MNE annotations.
 
     Returns ``(raw, StageInfo)``. ``StageInfo.source == "none"`` means the recording
     will be analysed as one unstaged block of fixed-length windows.
+
+    ``night_known=False`` says the night number was *assumed* rather than read from the
+    filename - true for raw Persyst exports, which are named for their timestamp. In
+    that case every ``{night}``-bearing search pattern is looking for a night we made
+    up, so the matcher is allowed to fall back to "this participant's only scoring
+    file" and flags the pairing as assumed.
     """
     step("STEP 1b: Attach sleep stages")
     hyp = cfg.section("hypnogram")
@@ -453,7 +497,7 @@ def attach_stages(raw: mne.io.BaseRaw, cfg: Config, edf_path: str | Path,
 
     # ---------------- sidecar ----------------
     pair = find_hypnogram_file(edf_path, participant, cfg, explicit=explicit_path,
-                               night=night, visit=visit)
+                               night=night, visit=visit, night_known=night_known)
     if not pair:
         msg = (f"No sleep-scoring file found for {Path(edf_path).name} ({pair.note}).")
         if source == "sidecar":

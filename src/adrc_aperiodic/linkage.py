@@ -247,6 +247,35 @@ def _apply_strategy(codes: Sequence[str], strategy: str, sleep: Optional[pd.Data
 # ---------------------------------------------------------------------------
 # the public entry points
 # ---------------------------------------------------------------------------
+def _find_sleep_ids(cfg: Config):
+    """Locate sleep_IDs.csv, accepting a file, a folder, or nothing at all.
+
+    Three places are tried, in order, so the user does not have to configure the same
+    file twice: ``linkage.sleep_ids_csv`` as a file; that path as a folder containing
+    sleep_IDs.csv; and finally the ADRC participant folder, since the crosswalk ships
+    inside the same export as the rest of the participant data.
+    """
+    from pathlib import Path
+
+    candidates = []
+    raw = cfg.section("linkage").get("sleep_ids_csv")
+    if raw:
+        candidates.append(cfg.resolve_path(str(raw)))
+    adrc = cfg.get("cohort", "adrc_table_csv")
+    if adrc:
+        candidates.append(cfg.resolve_path(str(adrc)))
+
+    for c in candidates:
+        if c.is_file():
+            return c
+        folder = c if c.is_dir() else c.parent
+        if folder.is_dir():
+            for entry in sorted(folder.iterdir()):
+                if entry.is_file() and entry.name.lower() == "sleep_ids.csv":
+                    return entry
+    return None
+
+
 def resolve_linkage(codes: Sequence[str], cfg: Config,
                     quiet: bool = False) -> LinkResult:
     """Map EEG participant codes to ADRC mapids using the configured strategy.
@@ -261,13 +290,12 @@ def resolve_linkage(codes: Sequence[str], cfg: Config,
         raise ValueError(f"linkage.strategy must be one of {STRATEGIES}, got {strategy!r}")
 
     sleep = None
-    sleep_csv = lk.get("sleep_ids_csv")
-    if sleep_csv:
-        p = cfg.resolve_path(str(sleep_csv))
-        if p.exists():
-            sleep = load_sleep_ids(p, cfg)
-        elif not quiet:
-            warn(f"linkage.sleep_ids_csv points at {p}, which does not exist.")
+    p = _find_sleep_ids(cfg)
+    if p is not None:
+        sleep = load_sleep_ids(p, cfg)
+    elif not quiet and lk.get("sleep_ids_csv"):
+        warn(f"linkage.sleep_ids_csv points at {lk['sleep_ids_csv']}, which does not "
+             "exist (or holds no sleep_IDs.csv).")
 
     if strategy != "auto":
         res = _apply_strategy(codes, strategy, sleep, cfg)
@@ -311,12 +339,8 @@ def explore_linkage(codes: Sequence[str], cfg: Config) -> pd.DataFrame:
     you which scheme actually works rather than asking you to guess.
     """
     lk = cfg.section("linkage")
-    sleep = None
-    sleep_csv = lk.get("sleep_ids_csv")
-    if sleep_csv:
-        p = cfg.resolve_path(str(sleep_csv))
-        if p.exists():
-            sleep = load_sleep_ids(p, cfg)
+    p = _find_sleep_ids(cfg)
+    sleep = load_sleep_ids(p, cfg) if p is not None else None
     rows = []
     for strategy in ("crosswalk", "sleep_id", "sleep_id_padded", "direct_mapid",
                      "strip_prefix"):

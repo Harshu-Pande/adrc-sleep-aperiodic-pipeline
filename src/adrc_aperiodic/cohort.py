@@ -58,7 +58,19 @@ def _parse_dates(series: pd.Series, formats: Sequence[str]) -> pd.Series:
 
 
 def load_adrc_table(cfg: Config) -> Optional[pd.DataFrame]:
-    """Read the cohort table produced by the adrceeg R package (``ADRC_eeg.csv``)."""
+    """Read the participant table, from EITHER source, without being told which.
+
+    ``cohort.adrc_table_csv`` may point at:
+
+    * the combined ``ADRC_eeg.csv`` that the adrceeg R package writes, or
+    * a **folder** of the raw ADRC exports (pib.csv, b4_cdr.csv, demographics.csv, …),
+      in which case the merge is done here in Python and missing exports degrade the
+      table rather than failing it.
+
+    Accepting both matters because the R package is the mentor's workflow and the source
+    of truth for the science, but requiring R to be installed and run before every
+    pipeline run would make the GUI useless to anyone who just wants to press Run.
+    """
     path = cfg.get("cohort", "adrc_table_csv")
     if not path:
         return None
@@ -67,6 +79,33 @@ def load_adrc_table(cfg: Config) -> Optional[pd.DataFrame]:
         warn(f"cohort.adrc_table_csv points at {p}, which does not exist. The biomarker "
              "join will be skipped.")
         return None
+
+    if p.is_dir():
+        from .adrc_raw import build_adrc_from_raw, looks_like_raw_folder
+        if not looks_like_raw_folder(str(p)):
+            warn(f"{p} is a folder, but none of the expected ADRC exports "
+                 "(pib.csv, b4_cdr.csv, demographics.csv, …) are in it. The participant "
+                 "join will be skipped.")
+            return None
+        df, _rep = build_adrc_from_raw(str(p))
+        if df.empty:
+            return None
+        # the raw builder already emits the R package's column names
+        df = df.astype(object).where(df.notna(), None)
+        df = pd.DataFrame(df)
+        df["mapid"] = df["ID"].astype(str).str.strip()
+        df["visit_date"] = pd.to_datetime(df.get("mri_date"), errors="coerce")
+        for c in df.columns:
+            if c in _NON_VARIABLE or c in {"mapid", "visit_date"}:
+                continue
+            conv = pd.to_numeric(df[c], errors="coerce")
+            if conv.notna().sum() >= 0.6 * df[c].astype(str).str.strip().ne("").sum():
+                df[c] = conv
+        info(f"  ADRC cohort table: {len(df)} imaging visit row(s) for "
+             f"{df['mapid'].nunique()} participant(s), built from the raw exports in "
+             f"{p.name}/")
+        return df
+
     df = pd.read_csv(p, dtype=str, encoding="utf-8-sig", low_memory=False)
     df.columns = [str(c).strip().lstrip("﻿") for c in df.columns]
 

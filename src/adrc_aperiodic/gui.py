@@ -106,6 +106,26 @@ class App:
         self._build_run_tab()
         self._build_settings_tab()
 
+    def _expect(self, parent, lines):
+        """The 'what goes in this box' note. Every input says what it wants, what it
+        accepts, and what happens if it is left empty - because the expensive mistake
+        with this pipeline is not a crash, it is a run that quietly analysed the wrong
+        thing for six hours."""
+        for text, colour in lines:
+            tk.Label(parent, text=text, fg=colour, font=("Helvetica", 10),
+                     wraplength=880, justify="left", anchor="w").pack(anchor="w")
+
+    def _path_row(self, parent, button_text, chooser, initial=""):
+        """A [Choose…] button + an editable path box, returned as the Entry."""
+        r = tk.Frame(parent)
+        r.pack(fill="x", pady=(3, 1))
+        e = tk.Entry(r)
+        tk.Button(r, text=button_text, command=lambda: chooser(e)).pack(side="left")
+        tk.Label(r, text="path:").pack(side="left", padx=(10, 4))
+        e.insert(0, initial or "")
+        e.pack(side="left", fill="x", expand=True)
+        return e
+
     def _drop_zone(self, parent, on_drop, msg_with_dnd: str):
         f = tk.Frame(parent, bg="#eef4f8", height=80, highlightbackground="#8fb3cc",
                      highlightthickness=2, bd=0)
@@ -122,7 +142,7 @@ class App:
 
     def _build_run_tab(self):
         t = self.run_tab
-        tk.Label(t, text="1.  Choose your overnight recordings (.edf)",
+        tk.Label(t, text="1.  Your overnight recordings  (.edf)",
                  font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(4, 0))
         self._drop_zone(t, self._on_drop_input,
                         "⬇  Drag your recordings folder (or files) here")
@@ -137,12 +157,34 @@ class App:
         self.input_entry.bind("<Return>", lambda e: self._set_input_from_entry())
         self.input_status = tk.Label(t, text="No recordings chosen yet.", fg="#8a6d3b")
         self.input_status.pack(anchor="w", pady=(2, 4))
-        tk.Label(t, text="Sleep-scoring files are found automatically next to each recording "
-                         "(see the Settings tab if yours live elsewhere).",
-                 fg="#7a869a", font=("Helvetica", 10)).pack(anchor="w", pady=(0, 10))
+        self._expect(t, [
+            ("What this box wants: the folder holding your .edf recordings. Subfolders "
+             "are searched, so one folder over the whole dump is fine — you do NOT have "
+             "to tidy it first.", "#33475b"),
+            ("Handled for you: SP064_V1_N1.edf, SP029_N3.edf, sp110a_v2_n1.edf, "
+             "SP037N3.edf, and raw Persyst exports like 20181129_091350_0001_Export.edf "
+             "(identity taken from the SP###_A# folder). Persyst sidecars (.pshsc, "
+             ".pspnt, .stp …) are ignored, not mistaken for recordings.", "#7a869a"),
+        ])
 
-        tk.Label(t, text="2.  Where to save results",
-                 font=("Helvetica", 13, "bold")).pack(anchor="w")
+        tk.Label(t, text="2.  Sleep-scoring spreadsheets  (_EpochReport.xlsx)",
+                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
+        self.scoring_entry = self._path_row(t, "Choose scoring folder…",
+                                            self._choose_scoring,
+                                            "; ".join(self.cfg.get("hypnogram", "search_dirs") or []))
+        self._expect(t, [
+            ("LEAVE THIS EMPTY if the spreadsheets sit beside their recordings — that is "
+             "the usual case and they are found automatically.", "#2a7d4f"),
+            ("Fill it in only if the scoring files live in a separate folder tree. Both "
+             "places are searched, so a mix is fine. Separate several folders with ';'.",
+             "#33475b"),
+            ("A recording with no scoring file is REPORTED, never silently analysed "
+             "unstaged — press Check my files to see the pairing before committing to a "
+             "run.", "#7a869a"),
+        ])
+
+        tk.Label(t, text="3.  Where to save results",
+                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
         orow = tk.Frame(t)
         orow.pack(fill="x", pady=(4, 2))
         tk.Button(orow, text="Choose output folder…",
@@ -151,21 +193,32 @@ class App:
         self.output_entry = tk.Entry(orow)
         self.output_entry.insert(0, self.output_dir)
         self.output_entry.pack(side="left", fill="x", expand=True)
+        self._expect(t, [
+            ("Use a NEW empty folder. Everything lands here: the report, the figures, the "
+             "per-night QC pages and the CSVs. Nothing is written next to your "
+             "recordings.", "#33475b"),
+        ])
 
-        tk.Label(t, text="3.  (Optional) participant biomarker / cognition table",
+        tk.Label(t, text="4.  ADRC participant data   (optional — biomarkers & cognition)",
                  font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
-        prow = tk.Frame(t)
-        prow.pack(fill="x", pady=(4, 2))
-        tk.Button(prow, text="Choose CSV…", command=self._choose_participants).pack(side="left")
-        tk.Label(prow, text="path:").pack(side="left", padx=(12, 4))
-        self.participants_entry = tk.Entry(prow)
-        self.participants_entry.insert(0, self.participants_csv)
-        self.participants_entry.pack(side="left", fill="x", expand=True)
-        _help(prow, "A CSV with one row per participant and a 'participant' column matching "
-                    "the ids in your filenames. Any numeric column (centiloid, ptau, MMSE, "
-                    "age…) becomes a correlation with the exponent; any category column "
-                    "(diagnosis, amyloid_status, sex…) becomes a group comparison. Leave "
-                    "blank to skip that section.").pack(side="right")
+        self.adrc_entry = self._path_row(t, "Choose ADRC folder…", self._choose_adrc,
+                                         str(self.cfg.get("cohort", "adrc_table_csv") or ""))
+        self.adrc_status = tk.Label(t, text="", fg="#7a869a", font=("Helvetica", 10),
+                                    wraplength=880, justify="left", anchor="w")
+        self.adrc_status.pack(anchor="w")
+        self._expect(t, [
+            ("Give it EITHER the folder of raw ADRC exports, OR the single ADRC_eeg.csv "
+             "the adrceeg R package writes. It works out which it got.", "#33475b"),
+            ("The raw folder should hold: sleep_IDs.csv, b4_cdr.csv, demographics.csv, "
+             "pib.csv, tau.csv, fdg.csv, apoe.csv, mri_3t.csv, psychometrics.csv, "
+             "ADRC_BAG.csv.", "#33475b"),
+            ("You do NOT need all of them. Every file is optional: whatever is missing is "
+             "reported by name along with which analysis it costs you, and the run "
+             "continues. sleep_IDs.csv is the one that matters most — it is how "
+             "recordings link to participants.", "#2a7d4f"),
+            ("Leave empty to skip the biomarker and cognition sections entirely. "
+             "Everything about the EEG itself still runs.", "#7a869a"),
+        ])
 
         btns = tk.Frame(t)
         btns.pack(fill="x", pady=10)
@@ -239,12 +292,78 @@ class App:
             self.output_entry.delete(0, "end")
             self.output_entry.insert(0, d)
 
-    def _choose_participants(self):
-        f = filedialog.askopenfilename(title="Select the participant CSV",
-                                       filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
-        if f:
-            self.participants_entry.delete(0, "end")
-            self.participants_entry.insert(0, f)
+    def _choose_scoring(self, entry):
+        """Extra folder(s) to search for _EpochReport.xlsx files.
+
+        Appends rather than replaces, because scoring is often split across several
+        exports and picking a second folder should not silently discard the first.
+        """
+        d = filedialog.askdirectory(
+            title="Select a folder containing the sleep-scoring spreadsheets")
+        if not d:
+            return
+        current = [x for x in (entry.get() or "").split(";") if x.strip()]
+        if d not in current:
+            current.append(d)
+        entry.delete(0, "end")
+        entry.insert(0, "; ".join(current))
+
+    def _choose_adrc(self, entry):
+        """The ADRC participant data: either the raw-export folder or ADRC_eeg.csv.
+
+        A folder is offered first because that is the common case, with a fallback
+        button for the single combined CSV the R package writes.
+        """
+        d = filedialog.askdirectory(
+            title="Select the ADRC data folder (or Cancel to pick a single CSV)")
+        if not d:
+            d = filedialog.askopenfilename(
+                title="Select the combined ADRC_eeg.csv",
+                filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
+        if not d:
+            return
+        entry.delete(0, "end")
+        entry.insert(0, d)
+        self._describe_adrc(d)
+
+    def _describe_adrc(self, path: str):
+        """Say immediately which exports were found and which analyses are unavailable.
+
+        Doing this at selection time rather than at run time is the whole point: finding
+        out that pib.csv was missing after a six-hour batch is not useful.
+        """
+        try:
+            from .adrc_raw import FILES, PROVIDES, looks_like_raw_folder
+        except Exception:
+            return
+        if os.path.isfile(path):
+            self.adrc_status.config(
+                text=f"✓ Single combined table: {os.path.basename(path)}", fg="#2a7d4f")
+            return
+        if not looks_like_raw_folder(path):
+            self.adrc_status.config(
+                text="⚠ No recognised ADRC exports in that folder (expected sleep_IDs.csv, "
+                     "b4_cdr.csv, pib.csv …). The participant sections will be skipped.",
+                fg="#a6432f")
+            return
+        try:
+            names = {e.lower() for e in os.listdir(path)}
+        except OSError:
+            return
+        found = [f for f in FILES.values() if f.lower() in names]
+        missing = [(k, f) for k, f in FILES.items() if f.lower() not in names]
+        msg = f"✓ Found {len(found)} of {len(FILES)} exports."
+        colour = "#2a7d4f"
+        if missing:
+            msg += ("  Missing: " + ", ".join(f for _, f in missing) +
+                    "  →  you lose: " +
+                    "; ".join(PROVIDES[k].split(" - ")[0] for k, _ in missing[:3]) +
+                    ("…" if len(missing) > 3 else "") + ". The run continues without them.")
+            colour = "#8a6d3b"
+        if "sleep_ids.csv" not in names:
+            msg += "  sleep_IDs.csv is the important one — without it nothing can link."
+            colour = "#a6432f"
+        self.adrc_status.config(text=msg, fg=colour)
 
     def _set_input_from_entry(self):
         p = clean_path(self.input_entry.get())
@@ -471,18 +590,36 @@ class App:
                 node = node.setdefault(k, {})
             node[keys[-1]] = value
 
+        bad: List[str] = []
+
+        def _f(raw, key):
+            """A cleared or mistyped number box must not raise a traceback at the user.
+
+            Collect the offending field names and report them all at once instead - if
+            three boxes are wrong, telling the user about one of them at a time is three
+            round trips.
+            """
+            try:
+                return float(str(raw).strip())
+            except (TypeError, ValueError):
+                bad.append(key)
+                return None
+
         for key, (kind, var) in self.vars.items():
             raw = var.get()
             if key.startswith("fooof.freq_range."):
                 idx = int(key.split(".")[-1])
                 fr = list(cfg.get("fooof", "freq_range", [1, 40]))
-                fr[idx] = float(raw)
+                v = _f(raw, key)
+                if v is not None:
+                    fr[idx] = v
                 cfg.data["fooof"]["freq_range"] = fr
                 continue
             if key == "fooof.secondary_freq_range":
                 parts = [p.strip() for p in str(raw).replace(";", ",").split(",") if p.strip()]
+                lo, hi = (_f(parts[0], key), _f(parts[1], key)) if len(parts) == 2 else (None, None)
                 cfg.data["fooof"]["secondary_freq_range"] = (
-                    [float(parts[0]), float(parts[1])] if len(parts) == 2 else None)
+                    [lo, hi] if lo is not None and hi is not None else None)
                 continue
             if key in {"hypnogram.stages_to_analyze", "stats.compare_stages"}:
                 items = [p.strip().upper() for p in str(raw).replace(";", ",").split(",")
@@ -502,14 +639,30 @@ class App:
             if kind == "bool":
                 setpath(key, bool(raw))
             elif kind == "num":
-                setpath(key, None if str(raw).strip() == "" else float(raw))
+                if str(raw).strip() == "":
+                    setpath(key, None)
+                else:
+                    v = _f(raw, key)
+                    if v is not None:
+                        setpath(key, v)
             else:
                 setpath(key, raw)
 
         cfg.data["io"]["input_dir"] = self.input_dir or cfg.get("io", "input_dir")
         cfg.data["io"]["output_dir"] = clean_path(self.output_entry.get()) or self.output_dir
-        pcsv = clean_path(self.participants_entry.get())
-        cfg.data.setdefault("stats", {})["participants_csv"] = pcsv or None
+        scoring = [clean_path(x) for x in (self.scoring_entry.get() or "").split(";")]
+        cfg.data.setdefault("hypnogram", {})["search_dirs"] = [x for x in scoring if x]
+        adrc = clean_path(self.adrc_entry.get())
+        cfg.data.setdefault("cohort", {})["adrc_table_csv"] = adrc or None
+        # sleep_IDs.csv normally ships inside the same ADRC export folder, so pointing at
+        # the folder is enough - the linkage layer finds the crosswalk itself.
+        if adrc and not cfg.get("linkage", "sleep_ids_csv"):
+            cfg.data.setdefault("linkage", {})["sleep_ids_csv"] = adrc
+        if bad:
+            raise ValueError(
+                "These Settings boxes need a number (or can be left blank where the help "
+                "text says so):\n  " + "\n  ".join(sorted(set(bad))) +
+                "\n\nFix them on the Settings tab, or press 'Reset to defaults'.")
         cfg.validate()
         return cfg
 

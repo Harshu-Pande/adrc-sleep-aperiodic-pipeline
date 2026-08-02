@@ -162,21 +162,34 @@ def preflight(cfg: Config, input_files: Optional[Iterable[Path]] = None,
             rows.append(row)
             continue
 
-        if hdr["duration_h"] < 1.0:
-            problems.append(f"only {hdr['duration_h']:.2f} h long - is this a full night?")
+        # A short recording is worth flagging on real data, but on a deliberately short
+        # test dump it would mark every single row WARN and bury the pairing problems
+        # this report exists to surface. Hence a setting rather than a constant.
+        min_h = float(cfg.get("preflight", "min_expected_hours", 1.0) or 0)
+        if min_h and hdr["duration_h"] < min_h:
+            problems.append(f"only {hdr['duration_h']:.2f} h long - is this a full night? "
+                            f"(expected at least {min_h:g} h; set "
+                            "preflight.min_expected_hours to 0 for a short test run)")
             status = WARN
 
         # -- pairing --
         pair = find_hypnogram_file(path, meta.participant, cfg,
                                    explicit=meta.hypnogram_path or None,
-                                   night=meta.night, visit=meta.visit)
+                                   night=meta.night, visit=meta.visit,
+                                   night_known=("night_missing" not in meta.flags))
         embedded = len(hdr["embedded_labels"]) > 0 and source in {"auto", "embedded"}
         row["scoring_file"] = pair.path.name if pair.path else ""
         row["scoring_folder"] = str(pair.path.parent) if pair.path else ""
         row["pairing_note"] = pair.note
         row["pairing_ambiguous"] = bool(pair.ambiguous)
+        row["pairing_assumed"] = bool(getattr(pair, "assumed", False))
         if pair.ambiguous:
             problems.append(f"ambiguous scoring match ({pair.note})")
+            status = WARN
+        elif getattr(pair, "assumed", False):
+            # Paired, but on an assumption rather than on the filename. Never silent:
+            # a wrongly-assumed night produces a result that looks entirely plausible.
+            problems.append(f"scoring paired by assumption ({pair.note})")
             status = WARN
         if not pair and not embedded and source != "none":
             problems.append(f"no scoring file found ({pair.note})")

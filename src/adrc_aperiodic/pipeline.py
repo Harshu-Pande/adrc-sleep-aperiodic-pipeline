@@ -134,7 +134,8 @@ def run_pipeline(input_edf: str, cfg: Optional[Config] = None,
     raw = pick_analysis_channel(raw, analysis_channel)
     raw, stage_info = attach_stages(raw, cfg, input_edf, participant=meta.participant,
                                     explicit_path=meta.hypnogram_path or None,
-                                    night=meta.night, visit=meta.visit)
+                                    night=meta.night, visit=meta.visit,
+                                    night_known=("night_missing" not in meta.flags))
     raw = crop_recording(raw, cfg.get("crop", "start_sec"), cfg.get("crop", "stop_sec"))
 
     expected = cfg.get("crop", "expected_duration_min")
