@@ -260,13 +260,57 @@ and tells you which line to put in `config.yaml`. Watch two columns: `match_pct`
 recordings linked) and `collisions` (how many codes landed on the *same* ADRC id — any
 number above zero means that strategy is losing information and must not be used).
 
-If none of the built-in strategies fit, make a two-column CSV — `eeg_code,mapid` — and set:
+### When someone hands you the mapping
+
+Two very different things can arrive, and they need different amounts of work.
+
+**If the answer is a RULE** — "SP064 is sleep study 64", or "the number in the filename
+*is* the ADRC id" — **there is nothing to do.** That is what `auto` already tries every
+run. Run the `link` command above (or press **Check my files** in the GUI) and read the
+match rate. If it says 100%, the rule was already being applied and the answer just
+confirmed it. Only if you want to pin it down explicitly:
 
 ```yaml
 linkage:
-  strategy: "crosswalk"
-  crosswalk_csv: "/path/to/your_crosswalk.csv"
+  strategy: "sleep_id"        # instead of "auto" - stops it re-guessing each run
 ```
+
+**If the answer is a LIST** — a spreadsheet saying which participant each recording
+belongs to — that is a *crosswalk*, and it goes in **box 5 of the GUI** (drag it on, or
+press *Choose file…*). No config editing, no format conversion.
+
+The file can be `.xlsx` or `.csv`. It needs **two columns**, in any order, any
+capitalisation, and any number of extra columns alongside them:
+
+| Column naming the EEG | Column naming the person |
+|---|---|
+| `eeg_code`, `participant`, `code`, `subject`, `filename`, `file`, `edf` | `sleep_id` or `dem_sid` **or** `mapid` |
+
+Both of these work:
+
+```
+participant,sleep_id            filename,mapid
+SP064,64                        SP064_V1_N1.edf,95136
+SP180,180                       SP180_V2_N1.edf,95201
+```
+
+Three things that make it forgiving, because the person producing it is working in a
+spreadsheet and shouldn't have to reformat anything:
+
+* **`.xlsx` is fine** — no CSV export step.
+* **Full filenames are fine** — `SP064_V1_N1.edf`, or even a full path. The participant
+  part is extracted for you, so a file listing pulled straight from the folder works.
+* **Sleep ids are fine** — give `sleep_id`/`dem_sid` and it is chained through
+  `sleep_IDs.csv` to reach the `mapid` the biomarker tables are keyed on. You don't have
+  to do that lookup by hand.
+
+Choosing the file in the GUI reads it immediately and says which columns it will use, so
+a wrong header is caught while the file is still in front of you rather than surfacing as
+a mysterious 0% match at the end of a run. Anything that doesn't match is listed by name
+in the report, never silently dropped.
+
+Setting box 5 automatically switches `linkage.strategy` to `crosswalk` — handing over a
+mapping means the automatic guess was wrong or unverified, so the file wins.
 
 > **HIPAA.** `sleep_IDs.csv`, `ADRC_eeg.csv`, any crosswalk and the analysis table all
 > contain participant identifiers. Keep them outside the repo — `.gitignore` blocks

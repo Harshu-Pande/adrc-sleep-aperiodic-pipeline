@@ -71,6 +71,7 @@ Thumbs.db
 !tests/fixtures/
 !config/manifest_example.csv
 !config/participants_example.csv
+!config/crosswalk_example.csv
 
 # Rehearsal data built by ../synthetic-test-dump/make_test_dump.py. The EEG is invented
 # but the exponents are a function of real participants' amyloid and CDR, so the files

@@ -319,10 +319,22 @@ linkage:
        sleep_id       34     34      100.0           0
    direct_mapid        0     34        0.0           0</code></pre>
 <p>and tells you which line to put in <code>config.yaml</code>. Watch two columns: <code>match_pct</code> (how many recordings linked) and <code>collisions</code> (how many codes landed on the <em>same</em> ADRC id — any number above zero means that strategy is losing information and must not be used).</p>
-<p>If none of the built-in strategies fit, make a two-column CSV — <code>eeg_code,mapid</code> — and set:</p>
+<h3 id="setup--when-someone-hands-you-the-mapping">When someone hands you the mapping</h3>
+<p>Two very different things can arrive, and they need different amounts of work.</p>
+<p><strong>If the answer is a RULE</strong> — "SP064 is sleep study 64", or "the number in the filename <em>is</em> the ADRC id" — <strong>there is nothing to do.</strong> That is what <code>auto</code> already tries every run. Run the <code>link</code> command above (or press <strong>Check my files</strong> in the GUI) and read the match rate. If it says 100%, the rule was already being applied and the answer just confirmed it. Only if you want to pin it down explicitly:</p>
 <pre><code>linkage:
-  strategy: &quot;crosswalk&quot;
-  crosswalk_csv: &quot;/path/to/your_crosswalk.csv&quot;</code></pre>
+  strategy: &quot;sleep_id&quot;        # instead of &quot;auto&quot; - stops it re-guessing each run</code></pre>
+<p><strong>If the answer is a LIST</strong> — a spreadsheet saying which participant each recording belongs to — that is a <em>crosswalk</em>, and it goes in <strong>box 5 of the GUI</strong> (drag it on, or press <em>Choose file…</em>). No config editing, no format conversion.</p>
+<p>The file can be <code>.xlsx</code> or <code>.csv</code>. It needs <strong>two columns</strong>, in any order, any capitalisation, and any number of extra columns alongside them:</p>
+<table><thead><tr><th>Column naming the EEG</th><th>Column naming the person</th></tr></thead><tbody><tr><td><code>eeg_code</code>, <code>participant</code>, <code>code</code>, <code>subject</code>, <code>filename</code>, <code>file</code>, <code>edf</code></td><td><code>sleep_id</code> or <code>dem_sid</code> <strong>or</strong> <code>mapid</code></td></tr></tbody></table>
+<p>Both of these work:</p>
+<pre><code>participant,sleep_id            filename,mapid
+SP064,64                        SP064_V1_N1.edf,95136
+SP180,180                       SP180_V2_N1.edf,95201</code></pre>
+<p>Three things that make it forgiving, because the person producing it is working in a spreadsheet and shouldn't have to reformat anything:</p>
+<ul><li><strong><code>.xlsx</code> is fine</strong> — no CSV export step.</li><li><strong>Full filenames are fine</strong> — <code>SP064_V1_N1.edf</code>, or even a full path. The participant part is extracted for you, so a file listing pulled straight from the folder works.</li><li><strong>Sleep ids are fine</strong> — give <code>sleep_id</code>/<code>dem_sid</code> and it is chained through <code>sleep_IDs.csv</code> to reach the <code>mapid</code> the biomarker tables are keyed on. You don't have to do that lookup by hand.</li></ul>
+<p>Choosing the file in the GUI reads it immediately and says which columns it will use, so a wrong header is caught while the file is still in front of you rather than surfacing as a mysterious 0% match at the end of a run. Anything that doesn't match is listed by name in the report, never silently dropped.</p>
+<p>Setting box 5 automatically switches <code>linkage.strategy</code> to <code>crosswalk</code> — handing over a mapping means the automatic guess was wrong or unverified, so the file wins.</p>
 <blockquote><p><strong>HIPAA.</strong> <code>sleep_IDs.csv</code>, <code>ADRC_eeg.csv</code>, any crosswalk and the analysis table all contain participant identifiers. Keep them outside the repo — <code>.gitignore</code> blocks <strong>every</strong> <code>.csv</code> except the two committed examples.</p></blockquote>
 <h2 id="setup--a5-changing-a-setting-without-touching-code">A5. Changing a setting without touching code</h2>
 <p>Change it in the app, or open <strong><code>config/config.yaml</code></strong> in any text editor — every option is grouped and commented. Save, re-run.</p>

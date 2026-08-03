@@ -737,3 +737,120 @@ def test_dropping_several_raw_csvs_uses_the_export_folder(monkeypatch, tmp_path)
     combined.write_text("ID,mri_date\n90007,2024-01-01\n")
     app._on_drop_adrc(_DropEvent(combined))
     assert app.adrc_entry.get() == str(combined), "a single CSV is used as-is"
+
+
+# ---------------------------------------------------------------------------
+# the crosswalk the mentor will hand over
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def sleep_ids_csv(tmp_path):
+    p = tmp_path / "sleep_IDs.csv"
+    rows = "\n".join(f"{i},baseline_arm_1,{90000 + i * 7:05d}" for i in range(1, 21))
+    p.write_text("dem_sid,redcap_event_name,mapid\n" + rows + "\n")
+    return p
+
+
+def _cfg_with_crosswalk(path, sleep_ids):
+    from adrc_aperiodic.config import load_config
+    cfg = load_config()
+    cfg.data["linkage"]["strategy"] = "crosswalk"
+    cfg.data["linkage"]["crosswalk_csv"] = str(path)
+    cfg.data["linkage"]["sleep_ids_csv"] = str(sleep_ids)
+    return cfg
+
+
+def test_crosswalk_accepts_an_excel_workbook(tmp_path, sleep_ids_csv):
+    """The person producing this file is a researcher with a spreadsheet. Refusing
+    .xlsx would mean a manual export step every time the mapping is revised."""
+    from adrc_aperiodic.linkage import resolve_linkage
+    xl = tmp_path / "eeg_crosswalk.xlsx"
+    pd.DataFrame({"EEG Code": ["SP001", "SP002"], "Sleep ID": ["1", "2"]}).to_excel(
+        xl, index=False)
+
+    res = resolve_linkage(["SP001", "SP002"], _cfg_with_crosswalk(xl, sleep_ids_csv),
+                          quiet=True)
+    assert res.match_rate == 100.0
+    assert res.mapping["SP001"] == "90007"
+
+
+def test_crosswalk_chains_a_sleep_id_through_to_the_adrc_id(tmp_path, sleep_ids_csv):
+    """'SP064 is sleep study 64' is the natural thing for a sleep researcher to write,
+    and it is one hop short of the id the biomarker tables are keyed on."""
+    from adrc_aperiodic.linkage import resolve_linkage
+    cw = tmp_path / "cw.csv"
+    cw.write_text("participant,dem_sid\nSP003,3\nSP004,4\n")
+
+    res = resolve_linkage(["SP003", "SP004"], _cfg_with_crosswalk(cw, sleep_ids_csv),
+                          quiet=True)
+    assert res.mapping == {"SP003": "90021", "SP004": "90028"}
+    assert res.sleep_id["SP003"] == "3"
+
+
+def test_crosswalk_matches_when_the_column_holds_whole_filenames(tmp_path, sleep_ids_csv):
+    """A file listing produced from the folder will hold filenames, not bare codes.
+    Matching nothing here would look like 'your ids are wrong' rather than 'wrong shape'."""
+    from adrc_aperiodic.linkage import resolve_linkage
+    cw = tmp_path / "cw.csv"
+    cw.write_text("filename,mapid\n"
+                  "SP005_V1_N1.edf,90035\n"
+                  "/data/raw/SP006_V2_N1.edf,90042\n")
+
+    res = resolve_linkage(["SP005", "SP006"], _cfg_with_crosswalk(cw, sleep_ids_csv),
+                          quiet=True)
+    assert res.match_rate == 100.0
+    assert res.mapping["SP006"] == "90042"
+
+
+def test_crosswalk_with_unusable_columns_says_what_it_needed(tmp_path, sleep_ids_csv):
+    """A silent 0% match reads like a data problem. It is a spreadsheet problem."""
+    from adrc_aperiodic.linkage import resolve_linkage
+    cw = tmp_path / "cw.csv"
+    cw.write_text("notes,who\nsomething,someone\n")
+
+    res = resolve_linkage(["SP001"], _cfg_with_crosswalk(cw, sleep_ids_csv), quiet=True)
+    assert res.match_rate == 0.0
+    assert "eeg_code" in res.note and "mapid" in res.note
+
+
+def test_crosswalk_reports_sleep_ids_it_could_not_resolve(tmp_path, sleep_ids_csv):
+    from adrc_aperiodic.linkage import resolve_linkage
+    cw = tmp_path / "cw.csv"
+    cw.write_text("participant,sleep_id\nSP001,1\nSP999,999\n")
+
+    res = resolve_linkage(["SP001", "SP999"], _cfg_with_crosswalk(cw, sleep_ids_csv),
+                          quiet=True)
+    assert res.mapping == {"SP001": "90007"}
+    assert res.unmatched == ["SP999"]
+    assert any("999" in w for w in res.warnings)
+
+
+def test_gui_crosswalk_box_selects_the_crosswalk_strategy(monkeypatch, tmp_path):
+    """Handing over a crosswalk means the automatic guess was wrong or unverified, so
+    the run must actually use the file rather than quietly keep guessing."""
+    app = _gui_app(monkeypatch, tmp_path)
+    cw = tmp_path / "cw.csv"
+    cw.write_text("participant,mapid\nSP001,90007\n")
+    app.input_dir = str(tmp_path)
+
+    assert app._apply_settings().get("linkage", "strategy") == "auto"
+    app._on_drop_crosswalk(_DropEvent(cw))
+    cfg = app._apply_settings()
+    assert cfg.get("linkage", "crosswalk_csv") == str(cw)
+    assert cfg.get("linkage", "strategy") == "crosswalk"
+
+
+def test_gui_reads_the_crosswalk_when_you_choose_it(monkeypatch, tmp_path):
+    """Wrong column names must be reported while the file is still in front of you,
+    not as a 0% match rate at the end of a run."""
+    app = _gui_app(monkeypatch, tmp_path)
+    good, bad = tmp_path / "good.csv", tmp_path / "bad.csv"
+    good.write_text("participant,sleep_id\nSP001,1\n")
+    bad.write_text("notes,who\nx,y\n")
+
+    _SAID.clear()
+    app._on_drop_crosswalk(_DropEvent(good))
+    assert any("participant" in m and "sleep_id" in m for m in _SAID), _SAID
+
+    _SAID.clear()
+    app._on_drop_crosswalk(_DropEvent(bad))
+    assert any("Columns found" in m for m in _SAID), _SAID

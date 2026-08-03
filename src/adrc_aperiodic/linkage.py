@@ -100,6 +100,44 @@ def load_sleep_ids(path: str | Path, cfg: Optional[Config] = None) -> pd.DataFra
     return out[(out["sleep_id"] != "") & (out["mapid"] != "")].reset_index(drop=True)
 
 
+def read_crosswalk(path: str | Path) -> pd.DataFrame:
+    """Read the EEG-to-participant crosswalk, as a CSV **or** an Excel workbook.
+
+    Whoever produces this file is a researcher with a spreadsheet, not a programmer with
+    a CSV writer, so .xlsx is the likely format and refusing it would mean a manual
+    export step every time the mapping is revised. Column names are lower-cased and
+    stripped here so the caller can match on them case-insensitively.
+    """
+    path = Path(path)
+    if path.suffix.lower() in {".xlsx", ".xlsm", ".xls"}:
+        cw = pd.read_excel(path, dtype=str).fillna("")
+    else:
+        cw = pd.read_csv(path, dtype=str, encoding="utf-8-sig").fillna("")
+    cw.columns = [str(c).strip().lstrip("\ufeff").strip().lower().replace(" ", "_")
+                  for c in cw.columns]
+    return cw
+
+
+def _pick(df: pd.DataFrame, names: Sequence[str]) -> Optional[str]:
+    """First column in ``names`` that the crosswalk actually has."""
+    return next((n for n in names if n in df.columns), None)
+
+
+def _cw_key(value: str) -> str:
+    """Normalise one side of the crosswalk so the two sides can meet.
+
+    The column may hold a bare code ("SP064"), a filename ("SP064_V1_N1.edf"), or a path.
+    All of them should find the participant, so this reduces each to the participant-ish
+    part: basename, no extension, upper case, and if it starts with an SP### code that
+    code alone. Without this, a mentor's file listing full filenames would match nothing
+    and the failure would look like "your ids are wrong" rather than "wrong shape".
+    """
+    v = str(value).strip().replace("\\", "/").split("/")[-1]
+    v = re.sub(r"\.(edf|xlsx|xls|csv)$", "", v, flags=re.I).strip().upper()
+    m = re.match(r"^(SP[0-9]{3,4})", v)
+    return m.group(1) if m else v
+
+
 def crosswalk_maps(sleep: pd.DataFrame) -> Tuple[Dict[str, str], Dict[str, str], List[str]]:
     """``(sleep_id -> mapid, mapid -> sleep_id, warnings)`` with 1:1 verified.
 
@@ -153,24 +191,71 @@ def _apply_strategy(codes: Sequence[str], strategy: str, sleep: Optional[pd.Data
             res.unmatched = list(codes)
             res.note = f"crosswalk file not found: {p}"
             return res
-        cw = pd.read_csv(p, dtype=str, encoding="utf-8-sig").fillna("")
-        cw.columns = [str(c).strip().lstrip("﻿").lower() for c in cw.columns]
-        code_col = next((c for c in ("eeg_code", "participant", "eeg_id", "code")
-                         if c in cw.columns), None)
-        map_col = next((c for c in ("mapid", "adrc_id", "id") if c in cw.columns), None)
-        if not code_col or not map_col:
+        try:
+            cw = read_crosswalk(p)
+        except Exception as exc:
             res.unmatched = list(codes)
-            res.note = (f"{p.name} needs a code column (eeg_code/participant) and a "
-                        f"mapid column; found {list(cw.columns)}")
+            res.note = f"could not read {p.name}: {exc}"
             return res
-        table = {str(r[code_col]).strip().upper(): str(r[map_col]).strip()
-                 for _, r in cw.iterrows() if str(r[map_col]).strip()}
+
+        code_col = _pick(cw, ("eeg_code", "participant", "eeg_id", "code", "subject",
+                              "sp", "sp_id", "spid", "eeg", "filename", "file",
+                              "edf", "edf_file", "recording"))
+        map_col = _pick(cw, ("mapid", "map_id", "adrc_id", "adrcid", "id"))
+        sid_col = _pick(cw, ("sleep_id", "dem_sid", "demsid", "sleepid", "sid"))
+        if not code_col or not (map_col or sid_col):
+            res.unmatched = list(codes)
+            res.note = (
+                f"{p.name} needs one column naming the EEG (eeg_code / participant / "
+                f"filename) and one naming the participant (mapid, or sleep_id / "
+                f"dem_sid). Found: {list(cw.columns)}")
+            return res
+
+        # A sleep_id column is chained through sleep_IDs.csv to reach the ADRC mapid,
+        # because "SP064 is sleep study 64" is the natural thing for a sleep researcher
+        # to write down, and it is one hop short of what the biomarker tables are keyed on.
+        s2m: Dict[str, str] = {}
+        if sid_col and not map_col:
+            if sleep is None:
+                res.unmatched = list(codes)
+                res.note = (f"{p.name} gives sleep ids, which need sleep_IDs.csv to reach "
+                            "the ADRC ids. Point linkage.sleep_ids_csv (or the ADRC "
+                            "folder) at it.")
+                return res
+            s2m, _, warns = crosswalk_maps(sleep)
+            res.warnings.extend(warns)
+
+        table: Dict[str, str] = {}
+        sid_of: Dict[str, str] = {}
+        unresolved_sids: List[str] = []
+        for _, r in cw.iterrows():
+            key = _cw_key(str(r[code_col]))
+            if not key:
+                continue
+            sid = str(r[sid_col]).strip() if sid_col else ""
+            mapid = str(r[map_col]).strip() if map_col else ""
+            if not mapid and sid:
+                mapid = s2m.get(sid, s2m.get(sid.lstrip("0"), ""))
+                if not mapid:
+                    unresolved_sids.append(sid)
+            if mapid:
+                table[key] = mapid
+                if sid:
+                    sid_of[key] = sid
+        if unresolved_sids:
+            res.warnings.append(
+                f"{len(unresolved_sids)} sleep id(s) in {p.name} are not in "
+                f"sleep_IDs.csv (e.g. {', '.join(sorted(set(unresolved_sids))[:5])})")
+
         for c in codes:
-            m = table.get(c.upper())
+            m = table.get(_cw_key(c))
             (res.matched if m else res.unmatched).append(c)
             if m:
                 res.mapping[c] = m
-        res.note = f"explicit crosswalk from {p.name}"
+                if _cw_key(c) in sid_of:
+                    res.sleep_id[c] = sid_of[_cw_key(c)]
+        res.note = (f"explicit crosswalk from {p.name} "
+                    f"({code_col} -> {sid_col or map_col})")
         return res
 
     if strategy == "direct_mapid":

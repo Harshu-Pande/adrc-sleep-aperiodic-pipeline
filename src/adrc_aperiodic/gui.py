@@ -265,6 +265,27 @@ class App:
             [("Choose folder or CSV…", self._choose_adrc)],
             initial=str(self.cfg.get("cohort", "adrc_table_csv") or ""))
 
+        self.crosswalk_entry, self.crosswalk_status = self._field(
+            t, 5, "EEG → participant crosswalk", "optional — only if the ids don't line up",
+            "A spreadsheet (.xlsx or .csv) saying which participant each recording "
+            "belongs to. Use it when the EEG codes are not something the pipeline can "
+            "work out on its own.\n\n"
+            "TRY WITHOUT IT FIRST. Press 'Check my files' and read the linkage line: if "
+            "it reports a high match rate, the codes already line up (e.g. SP064 is "
+            "sleep study 64) and you do not need this box at all.\n\n"
+            "Two columns are enough, in any order, with any capitalisation:\n"
+            "  • one naming the EEG — eeg_code, participant, or filename. It may hold "
+            "'SP064' or the whole 'SP064_V1_N1.edf'; both work.\n"
+            "  • one naming the person — either sleep_id (or dem_sid), which is chained "
+            "through sleep_IDs.csv for you, or mapid directly.\n\n"
+            "Extra columns are ignored, so a working spreadsheet can be handed over "
+            "as-is. Anything that doesn't match is listed by name rather than dropped.",
+            self._on_drop_crosswalk,
+            [("Choose file…", self._choose_crosswalk),
+             ("Clear", lambda e: (e.delete(0, "end"),
+                                  self.crosswalk_status.config(text="")))],
+            initial=str(self.cfg.get("linkage", "crosswalk_csv") or ""))
+
         btns = tk.Frame(t)
         btns.pack(fill="x", pady=10)
         self.check_btn = tk.Button(btns, text="✓  Check my files first", bg="#e9edf2",
@@ -372,6 +393,55 @@ class App:
         entry.delete(0, "end")
         entry.insert(0, d)
         self._describe_adrc(d)
+
+    def _choose_crosswalk(self, entry):
+        f = filedialog.askopenfilename(
+            title="Select the EEG → participant crosswalk",
+            filetypes=[("Spreadsheets", "*.xlsx *.xlsm *.xls *.csv"),
+                       ("All files", "*.*")])
+        if f:
+            entry.delete(0, "end")
+            entry.insert(0, f)
+            self._describe_crosswalk(f)
+
+    def _on_drop_crosswalk(self, event):
+        _dirs, files = self._dropped(event)
+        if files:
+            self.crosswalk_entry.delete(0, "end")
+            self.crosswalk_entry.insert(0, files[0])
+            self._describe_crosswalk(files[0])
+
+    def _describe_crosswalk(self, path: str):
+        """Read the file the moment it is chosen and say whether it is usable.
+
+        A crosswalk with the wrong column names fails silently as "0% matched", which
+        reads like a data problem rather than a spreadsheet problem. Better to say which
+        columns were found, now, while the file is still in front of the person.
+        """
+        try:
+            from .linkage import read_crosswalk, _pick
+            cw = read_crosswalk(path)
+        except Exception as exc:
+            self.crosswalk_status.config(text=f"⚠ Could not read that file: {exc}",
+                                         fg="#a6432f")
+            return
+        code = _pick(cw, ("eeg_code", "participant", "eeg_id", "code", "subject", "sp",
+                          "sp_id", "spid", "eeg", "filename", "file", "edf", "edf_file",
+                          "recording"))
+        sid = _pick(cw, ("sleep_id", "dem_sid", "demsid", "sleepid", "sid"))
+        mapid = _pick(cw, ("mapid", "map_id", "adrc_id", "adrcid", "id"))
+        if code and (sid or mapid):
+            self.crosswalk_status.config(
+                text=f"✓ {len(cw)} row(s). Using '{code}' → '{sid or mapid}'"
+                     + ("  (sleep ids will be chained through sleep_IDs.csv)"
+                        if sid and not mapid else ""),
+                fg="#2a7d4f")
+        else:
+            self.crosswalk_status.config(
+                text=("⚠ Columns found: " + ", ".join(map(str, cw.columns[:10])) +
+                      ". Need one naming the EEG (eeg_code / participant / filename) and "
+                      "one naming the person (sleep_id / dem_sid / mapid)."),
+                fg="#a6432f")
 
     def _describe_adrc(self, path: str):
         """Say immediately which exports were found and which analyses are unavailable.
@@ -701,6 +771,12 @@ class App:
         cfg.data.setdefault("hypnogram", {})["search_dirs"] = [x for x in scoring if x]
         adrc = clean_path(self.adrc_entry.get())
         cfg.data.setdefault("cohort", {})["adrc_table_csv"] = adrc or None
+        xwalk = clean_path(self.crosswalk_entry.get())
+        cfg.data.setdefault("linkage", {})["crosswalk_csv"] = xwalk or None
+        # Given an explicit crosswalk, use it: the whole point of handing one over is
+        # that the automatic guess was wrong or unverified.
+        if xwalk:
+            cfg.data["linkage"]["strategy"] = "crosswalk"
         # sleep_IDs.csv normally ships inside the same ADRC export folder, so pointing at
         # the folder is enough - the linkage layer finds the crosswalk itself.
         if adrc and not cfg.get("linkage", "sleep_ids_csv"):

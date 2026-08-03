@@ -1,0 +1,4 @@
+participant,sleep_id,notes
+SP001,1,example only - no real ids here
+SP002,2,extra columns like this one are ignored
+SP003,3,
