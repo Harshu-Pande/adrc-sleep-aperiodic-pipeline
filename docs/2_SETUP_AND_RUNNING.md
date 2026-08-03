@@ -190,7 +190,8 @@ linkage:
   sleep_ids_csv: null
 ```
 
-In the GUI, this is box 4 — press **Choose ADRC folder…** and pick it. The pipeline
+In the GUI, this is box 4 — drag the folder onto it, or press **Choose folder or
+CSV…**. The pipeline
 merges the exports in Python (a faithful port of the R package's table-building stage)
 and prints exactly what it found before doing anything else.
 

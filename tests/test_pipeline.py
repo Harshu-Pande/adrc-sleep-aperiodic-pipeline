@@ -555,6 +555,9 @@ def _gui_app(monkeypatch, tmp_path):
     gui = importlib.reload(_gui)
     root = W()
     root.tk = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    # tkinterdnd2 hands the callback one space-separated string; the real Tk splitlist
+    # parses it. Without a working stand-in, every dropped path silently becomes [].
+    root.tk.splitlist = lambda data: str(data).split()
     return gui.App(root, None)
 
 
@@ -650,3 +653,87 @@ def test_an_unnamed_export_refuses_to_guess_between_two_nights(base_cfg, tmp_pat
     pair = find_hypnogram_file(edf, "SP180", base_cfg, night="1", night_known=False)
     assert pair.path is None
     assert pair.ambiguous and "Refusing to guess" in pair.note
+
+
+class _DropEvent:
+    """What tkinterdnd2 hands a <<Drop>> callback: one string of paths."""
+
+    def __init__(self, *paths):
+        self.data = " ".join(str(p) for p in paths)
+
+
+def test_every_field_accepts_a_dragged_folder(monkeypatch, tmp_path):
+    """Drag-and-drop must work on all four boxes, not just the recordings one.
+
+    A field you can only fill with a file dialog is a field people fill wrong, and the
+    recordings box already set the expectation that dragging works.
+    """
+    app = _gui_app(monkeypatch, tmp_path)
+    eeg, sheets, out, adrc = (tmp_path / n for n in ("eeg", "sheets", "out", "adrc"))
+    for d in (eeg, sheets, out, adrc):
+        d.mkdir()
+    (adrc / "sleep_IDs.csv").write_text("dem_sid,redcap_event_name,mapid\n1,b,90007\n")
+    (adrc / "pib.csv").write_text("ID\n90007\n")
+
+    app._on_drop_input(_DropEvent(eeg))
+    app._on_drop_scoring(_DropEvent(sheets))
+    app._on_drop_output(_DropEvent(out))
+    app._on_drop_adrc(_DropEvent(adrc))
+
+    assert app.input_dir == str(eeg)
+    assert app.scoring_entry.get() == str(sheets)
+    assert app.output_entry.get() == str(out)
+    assert app.adrc_entry.get() == str(adrc)
+
+
+def test_dragging_the_excel_sheets_themselves_uses_their_folder(monkeypatch, tmp_path):
+    """Dropping the spreadsheets is the obvious thing to try, so it has to work - the
+    pipeline searches folders, not file lists."""
+    app = _gui_app(monkeypatch, tmp_path)
+    sheets = tmp_path / "sheets"
+    sheets.mkdir()
+    files = []
+    for n in (1, 2):
+        f = sheets / f"SP00{n}_V1_N1_EpochReport.xlsx"
+        f.write_bytes(b"0" * 16)
+        files.append(f)
+
+    app._on_drop_scoring(_DropEvent(*files))
+    assert app.scoring_entry.get() == str(sheets), "the folder, not the files"
+
+
+def test_dropping_extra_sheet_folders_adds_rather_than_replaces(monkeypatch, tmp_path):
+    """These sheets are often split across exports. A second drop that silently threw
+    away the first would lose half the cohort's stages without saying anything."""
+    app = _gui_app(monkeypatch, tmp_path)
+    a, b = tmp_path / "batch1", tmp_path / "batch2"
+    a.mkdir(); b.mkdir()
+
+    app._on_drop_scoring(_DropEvent(a))
+    app._on_drop_scoring(_DropEvent(b))
+    cfg = app._apply_settings()
+    assert cfg.get("hypnogram", "search_dirs") == [str(a), str(b)]
+
+    app._on_drop_scoring(_DropEvent(a))          # dropping the same one twice
+    assert app.scoring_entry.get().count(str(a)) == 1, "no duplicates"
+
+
+def test_dropping_several_raw_csvs_uses_the_export_folder(monkeypatch, tmp_path):
+    """One .csv means the combined ADRC_eeg.csv; several means the raw exports, and
+    what the pipeline actually wants then is the folder holding them."""
+    app = _gui_app(monkeypatch, tmp_path)
+    adrc = tmp_path / "exports"
+    adrc.mkdir()
+    csvs = []
+    for name in ("sleep_IDs.csv", "b4_cdr.csv", "pib.csv"):
+        f = adrc / name
+        f.write_text("ID\n90007\n")
+        csvs.append(f)
+
+    app._on_drop_adrc(_DropEvent(*csvs))
+    assert app.adrc_entry.get() == str(adrc)
+
+    combined = tmp_path / "ADRC_eeg.csv"
+    combined.write_text("ID,mri_date\n90007,2024-01-01\n")
+    app._on_drop_adrc(_DropEvent(combined))
+    assert app.adrc_entry.get() == str(combined), "a single CSV is used as-is"

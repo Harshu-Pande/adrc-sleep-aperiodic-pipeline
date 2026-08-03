@@ -90,7 +90,7 @@ class App:
         self.result = None
         self.vars = {}
         root.title("ADRC Sleep Aperiodic Pipeline")
-        root.geometry("960x820")
+        root.geometry("980x880")
         self._build()
         self._attach_logger()
         self.root.after(150, self._poll_log)
@@ -106,33 +106,92 @@ class App:
         self._build_run_tab()
         self._build_settings_tab()
 
-    def _expect(self, parent, lines):
-        """The 'what goes in this box' note. Every input says what it wants, what it
-        accepts, and what happens if it is left empty - because the expensive mistake
-        with this pipeline is not a crash, it is a run that quietly analysed the wrong
-        thing for six hours."""
-        for text, colour in lines:
-            tk.Label(parent, text=text, fg=colour, font=("Helvetica", 10),
-                     wraplength=880, justify="left", anchor="w").pack(anchor="w")
+    def _field(self, parent, number, title, subtitle, help_text, on_drop, buttons,
+               initial="", status=""):
+        """One input: heading + '?' + drop zone + buttons + path box + status line.
 
-    def _path_row(self, parent, button_text, chooser, initial=""):
-        """A [Choose…] button + an editable path box, returned as the Entry."""
-        r = tk.Frame(parent)
-        r.pack(fill="x", pady=(3, 1))
-        e = tk.Entry(r)
-        tk.Button(r, text=button_text, command=lambda: chooser(e)).pack(side="left")
-        tk.Label(r, text="path:").pack(side="left", padx=(10, 4))
-        e.insert(0, initial or "")
-        e.pack(side="left", fill="x", expand=True)
-        return e
+        Every field is built the same way so they behave the same way. The long
+        explanation lives behind the '?' rather than on the page: the detail matters
+        (a run that analysed the wrong folder for six hours is the expensive mistake
+        here) but it does not need to be read every single time.
+        """
+        head = tk.Frame(parent)
+        head.pack(fill="x", pady=(9, 0))
+        tk.Label(head, text=f"{number}.  {title}",
+                 font=("Helvetica", 12, "bold")).pack(side="left")
+        if subtitle:
+            tk.Label(head, text=subtitle, fg="#7a869a",
+                     font=("Helvetica", 10)).pack(side="left", padx=(7, 0))
+        _help(head, help_text).pack(side="left", padx=(4, 0))
 
-    def _drop_zone(self, parent, on_drop, msg_with_dnd: str):
-        f = tk.Frame(parent, bg="#eef4f8", height=80, highlightbackground="#8fb3cc",
+        self._drop_zone(parent, on_drop, "⬇  Drag here")
+
+        row = tk.Frame(parent)
+        row.pack(fill="x")
+        entry = tk.Entry(row)
+        for label, fn in buttons:
+            tk.Button(row, text=label,
+                      command=lambda f=fn, e=entry: f(e)).pack(side="left", padx=(0, 6))
+        entry.insert(0, initial or "")
+        entry.pack(side="left", fill="x", expand=True)
+
+        lbl = tk.Label(parent, text=status, fg="#7a869a", font=("Helvetica", 10),
+                       wraplength=880, justify="left", anchor="w")
+        lbl.pack(anchor="w", pady=(1, 0))
+        return entry, lbl
+
+    # ---- drop handlers, one per field ------------------------------------------
+    def _dropped(self, event):
+        """Paths from a drag, cleaned. Returns (folders, files)."""
+        paths = [p for p in self._split(event.data) if p]
+        return ([p for p in paths if os.path.isdir(p)],
+                [p for p in paths if os.path.isfile(p)])
+
+    def _on_drop_scoring(self, event):
+        """Dropping the spreadsheets themselves is the obvious thing to try, so accept
+        it and use their folder - the pipeline searches folders, not file lists."""
+        dirs, files = self._dropped(event)
+        folders = list(dirs) + [os.path.dirname(f) for f in files]
+        current = [x for x in (self.scoring_entry.get() or "").split(";") if x.strip()]
+        for d in folders:
+            if d and d not in current:
+                current.append(d)
+        self.scoring_entry.delete(0, "end")
+        self.scoring_entry.insert(0, "; ".join(x.strip() for x in current))
+        n = len(current)
+        self.scoring_status.config(
+            text=(f"✓ {n} extra folder(s) will be searched" if n else ""), fg="#2a7d4f")
+
+    def _on_drop_output(self, event):
+        dirs, files = self._dropped(event)
+        d = dirs[0] if dirs else (os.path.dirname(files[0]) if files else "")
+        if d:
+            self.output_entry.delete(0, "end")
+            self.output_entry.insert(0, d)
+
+    def _on_drop_adrc(self, event):
+        dirs, files = self._dropped(event)
+        # A dropped .csv is the combined table; several dropped .csvs are the raw
+        # exports, in which case what we actually want is the folder holding them.
+        if len(files) > 1:
+            target = os.path.dirname(files[0])
+        else:
+            target = dirs[0] if dirs else (files[0] if files else "")
+        if not target:
+            return
+        self.adrc_entry.delete(0, "end")
+        self.adrc_entry.insert(0, target)
+        self._describe_adrc(target)
+
+    def _drop_zone(self, parent, on_drop, msg_with_dnd: str, height: int = 46,
+                   font_size: int = 11):
+        f = tk.Frame(parent, bg="#eef4f8", height=height, highlightbackground="#8fb3cc",
                      highlightthickness=2, bd=0)
-        f.pack(fill="x", pady=(2, 6))
+        f.pack(fill="x", pady=(3, 3))
         f.pack_propagate(False)
         msg = msg_with_dnd if _HAS_DND else "Use the buttons below to choose"
-        lbl = tk.Label(f, text=msg, bg="#eef4f8", fg="#33475b", font=("Helvetica", 13))
+        lbl = tk.Label(f, text=msg, bg="#eef4f8", fg="#33475b",
+                       font=("Helvetica", font_size))
         lbl.pack(expand=True)
         if _HAS_DND:
             for w in (f, lbl):
@@ -142,83 +201,69 @@ class App:
 
     def _build_run_tab(self):
         t = self.run_tab
-        tk.Label(t, text="1.  Your overnight recordings  (.edf)",
-                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(4, 0))
-        self._drop_zone(t, self._on_drop_input,
-                        "⬇  Drag your recordings folder (or files) here")
-        row = tk.Frame(t)
-        row.pack(fill="x")
-        tk.Button(row, text="Choose folder…", command=self._choose_folder).pack(side="left")
-        tk.Button(row, text="Choose files…", command=self._choose_files).pack(side="left", padx=6)
-        tk.Label(row, text="or type/paste a path:").pack(side="left", padx=(12, 4))
-        self.input_entry = tk.Entry(row)
-        self.input_entry.pack(side="left", fill="x", expand=True)
+
+        self.input_entry, self.input_status = self._field(
+            t, 1, "Overnight recordings", "(.edf)",
+            "Drop the folder holding your .edf recordings — subfolders are searched, so "
+            "one folder over the whole dump is fine and you do NOT have to tidy it "
+            "first. You can also drop individual files.\n\n"
+            "Filename styles handled automatically: SP064_V1_N1.edf, SP029_N3.edf "
+            "(visit taken from the folder), sp110a_v2_n1.edf, SP037N3.edf, and raw "
+            "Persyst exports like 20181129_091350_0001_Export.edf, whose identity comes "
+            "from the SP###_A# folder around them.\n\n"
+            "Persyst sidecar files (.pshsc, .pspnt, .stp, .sao2 …) are ignored rather "
+            "than mistaken for recordings.",
+            self._on_drop_input,
+            [("Choose folder…", lambda e: self._choose_folder()),
+             ("Choose files…", lambda e: self._choose_files())],
+            status="No recordings chosen yet.")
+        self.input_status.config(fg="#8a6d3b")
         self.input_entry.bind("<FocusOut>", lambda e: self._set_input_from_entry())
         self.input_entry.bind("<Return>", lambda e: self._set_input_from_entry())
-        self.input_status = tk.Label(t, text="No recordings chosen yet.", fg="#8a6d3b")
-        self.input_status.pack(anchor="w", pady=(2, 4))
-        self._expect(t, [
-            ("What this box wants: the folder holding your .edf recordings. Subfolders "
-             "are searched, so one folder over the whole dump is fine — you do NOT have "
-             "to tidy it first.", "#33475b"),
-            ("Handled for you: SP064_V1_N1.edf, SP029_N3.edf, sp110a_v2_n1.edf, "
-             "SP037N3.edf, and raw Persyst exports like 20181129_091350_0001_Export.edf "
-             "(identity taken from the SP###_A# folder). Persyst sidecars (.pshsc, "
-             ".pspnt, .stp …) are ignored, not mistaken for recordings.", "#7a869a"),
-        ])
 
-        tk.Label(t, text="2.  Sleep-scoring spreadsheets  (_EpochReport.xlsx)",
-                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
-        self.scoring_entry = self._path_row(t, "Choose scoring folder…",
-                                            self._choose_scoring,
-                                            "; ".join(self.cfg.get("hypnogram", "search_dirs") or []))
-        self._expect(t, [
-            ("LEAVE THIS EMPTY if the spreadsheets sit beside their recordings — that is "
-             "the usual case and they are found automatically.", "#2a7d4f"),
-            ("Fill it in only if the scoring files live in a separate folder tree. Both "
-             "places are searched, so a mix is fine. Separate several folders with ';'.",
-             "#33475b"),
-            ("A recording with no scoring file is REPORTED, never silently analysed "
-             "unstaged — press Check my files to see the pairing before committing to a "
-             "run.", "#7a869a"),
-        ])
+        self.scoring_entry, self.scoring_status = self._field(
+            t, 2, "Sleep stage Excel sheets", "optional — usually leave empty",
+            "These are the spreadsheets holding one row per 30-second epoch with the "
+            "sleep stage and its clock time — the _EpochReport.xlsx files. (In sleep "
+            "research this is called the 'scoring' or the hypnogram.)\n\n"
+            "LEAVE THIS EMPTY if they sit beside their recordings. That is the usual "
+            "case and they are found automatically.\n\n"
+            "Only fill it in if they live in a separate folder. Both places are "
+            "searched, so a mix is fine, and you can drop several folders. Dropping the "
+            "spreadsheets themselves works too — their folder is used.\n\n"
+            "A recording with no matching sheet is reported, never silently analysed "
+            "without stages. Press 'Check my files' to see the pairing first.",
+            self._on_drop_scoring,
+            [("Add folder…", self._choose_scoring),
+             ("Clear", lambda e: (e.delete(0, "end"),
+                                  self.scoring_status.config(text="")))],
+            initial="; ".join(self.cfg.get("hypnogram", "search_dirs") or []))
 
-        tk.Label(t, text="3.  Where to save results",
-                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
-        orow = tk.Frame(t)
-        orow.pack(fill="x", pady=(4, 2))
-        tk.Button(orow, text="Choose output folder…",
-                  command=self._choose_output).pack(side="left")
-        tk.Label(orow, text="path:").pack(side="left", padx=(12, 4))
-        self.output_entry = tk.Entry(orow)
-        self.output_entry.insert(0, self.output_dir)
-        self.output_entry.pack(side="left", fill="x", expand=True)
-        self._expect(t, [
-            ("Use a NEW empty folder. Everything lands here: the report, the figures, the "
-             "per-night QC pages and the CSVs. Nothing is written next to your "
-             "recordings.", "#33475b"),
-        ])
+        self.output_entry, self.output_status = self._field(
+            t, 3, "Where to save results", "",
+            "Use a NEW empty folder.\n\nEverything lands here: cohort_report.html, the "
+            "figures, the per-night QC pages, the statistics CSVs and the shareable "
+            "bundle. Nothing is ever written next to your recordings.",
+            self._on_drop_output,
+            [("Choose folder…", lambda e: self._choose_output())],
+            initial=self.output_dir)
 
-        tk.Label(t, text="4.  ADRC participant data   (optional — biomarkers & cognition)",
-                 font=("Helvetica", 13, "bold")).pack(anchor="w", pady=(10, 0))
-        self.adrc_entry = self._path_row(t, "Choose ADRC folder…", self._choose_adrc,
-                                         str(self.cfg.get("cohort", "adrc_table_csv") or ""))
-        self.adrc_status = tk.Label(t, text="", fg="#7a869a", font=("Helvetica", 10),
-                                    wraplength=880, justify="left", anchor="w")
-        self.adrc_status.pack(anchor="w")
-        self._expect(t, [
-            ("Give it EITHER the folder of raw ADRC exports, OR the single ADRC_eeg.csv "
-             "the adrceeg R package writes. It works out which it got.", "#33475b"),
-            ("The raw folder should hold: sleep_IDs.csv, b4_cdr.csv, demographics.csv, "
-             "pib.csv, tau.csv, fdg.csv, apoe.csv, mri_3t.csv, psychometrics.csv, "
-             "ADRC_BAG.csv.", "#33475b"),
-            ("You do NOT need all of them. Every file is optional: whatever is missing is "
-             "reported by name along with which analysis it costs you, and the run "
-             "continues. sleep_IDs.csv is the one that matters most — it is how "
-             "recordings link to participants.", "#2a7d4f"),
-            ("Leave empty to skip the biomarker and cognition sections entirely. "
-             "Everything about the EEG itself still runs.", "#7a869a"),
-        ])
+        self.adrc_entry, self.adrc_status = self._field(
+            t, 4, "ADRC participant data", "optional — biomarkers & cognition",
+            "Drop EITHER the folder of raw ADRC exports, OR the single ADRC_eeg.csv "
+            "written by the adrceeg R package. The pipeline works out which it got.\n\n"
+            "The raw folder normally holds: sleep_IDs.csv, b4_cdr.csv, "
+            "demographics.csv, pib.csv, tau.csv, fdg.csv, apoe.csv, mri_3t.csv, "
+            "psychometrics.csv, ADRC_BAG.csv.\n\n"
+            "You do NOT need all of them. Every file is optional — whatever is missing "
+            "is named, along with the analysis it costs you, and the run continues. "
+            "sleep_IDs.csv is the one that matters most: it is how recordings link to "
+            "participants.\n\n"
+            "Leave empty to skip the biomarker and cognition sections. Everything about "
+            "the EEG itself still runs.",
+            self._on_drop_adrc,
+            [("Choose folder or CSV…", self._choose_adrc)],
+            initial=str(self.cfg.get("cohort", "adrc_table_csv") or ""))
 
         btns = tk.Frame(t)
         btns.pack(fill="x", pady=10)
@@ -227,9 +272,9 @@ class App:
                                    height=2)
         self.check_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
         Tooltip(self.check_btn,
-                "Takes seconds. For every recording it shows which scoring file it paired "
-                "with, whether the two line up in time, and what stage labels the scoring "
-                "contains — WITHOUT processing anything. Worth doing every time you point "
+                "Takes seconds. For every recording it shows which sleep stage Excel "
+                "sheet it paired with, whether the two line up in time, and what stage "
+                "labels that sheet contains — WITHOUT processing anything. Worth doing every time you point "
                 "at a new folder: a full run takes hours, and this is how you find a "
                 "missing or mismatched spreadsheet now rather than at the end.")
         self.run_btn = tk.Button(btns, text="▶  Run pipeline", bg="#2a6f97", fg="white",
@@ -238,7 +283,7 @@ class App:
         self.run_btn.pack(side="left", fill="x", expand=True)
 
         tk.Label(t, text="Progress", font=("Helvetica", 11, "bold")).pack(anchor="w")
-        self.log = tk.Text(t, height=12, wrap="word", bg="#0f1b26", fg="#d5e2ee",
+        self.log = tk.Text(t, height=8, wrap="word", bg="#0f1b26", fg="#d5e2ee",
                            font=("Menlo", 10), state="disabled")
         self.log.pack(fill="both", expand=True)
 
@@ -286,27 +331,29 @@ class App:
             self._use_files(list(fs))
 
     def _choose_output(self):
-        d = filedialog.askdirectory(title="Select where to save results")
+        d = filedialog.askdirectory(title="Select a NEW folder to save results in")
         if d:
             self.output_dir = d
             self.output_entry.delete(0, "end")
             self.output_entry.insert(0, d)
 
     def _choose_scoring(self, entry):
-        """Extra folder(s) to search for _EpochReport.xlsx files.
+        """Extra folder(s) to search for the sleep-stage Excel sheets.
 
-        Appends rather than replaces, because scoring is often split across several
-        exports and picking a second folder should not silently discard the first.
+        Appends rather than replaces, because these sheets are often split across
+        several exports and picking a second folder should not discard the first.
         """
         d = filedialog.askdirectory(
-            title="Select a folder containing the sleep-scoring spreadsheets")
+            title="Select a folder containing the sleep stage Excel sheets")
         if not d:
             return
         current = [x for x in (entry.get() or "").split(";") if x.strip()]
         if d not in current:
             current.append(d)
         entry.delete(0, "end")
-        entry.insert(0, "; ".join(current))
+        entry.insert(0, "; ".join(x.strip() for x in current))
+        self.scoring_status.config(
+            text=f"✓ {len(current)} extra folder(s) will be searched", fg="#2a7d4f")
 
     def _choose_adrc(self, entry):
         """The ADRC participant data: either the raw-export folder or ADRC_eeg.csv.
@@ -448,14 +495,14 @@ class App:
         combo(g, "hypnogram.source", "Where stages come from",
               ["auto", "sidecar", "embedded", "none"], H.get("source", "auto"),
               "'auto' uses stage labels inside the .edf if they exist, otherwise looks for a "
-              "scoring file next to the recording. 'none' analyses the whole night unstaged "
+              "sleep stage Excel sheet next to the recording. 'none' analyses the whole night unstaged "
               "(a smoke-test, not science).")
-        text(g, "hypnogram.search_dirs", "Extra folder for scoring files",
+        text(g, "hypnogram.search_dirs", "Extra folder for sleep stage sheets",
              ";".join(H.get("search_dirs") or []),
-             "If your scoring spreadsheets do NOT live beside the .edf files, put their folder "
+             "If your sleep stage Excel sheets do NOT live beside the .edf files, put their folder "
              "here. Separate several with a semicolon.")
         num(g, "hypnogram.epoch_sec", "Scored epoch length (s)", H.get("epoch_sec", 30.0),
-            "How long one row of the scoring file covers. Sleep is scored in 30-second epochs "
+            "How long one row of the sleep stage sheet covers. Sleep is scored in 30-second epochs "
             "by AASM convention. Getting this wrong misaligns the whole night.")
         text(g, "hypnogram.stages_to_analyze", "Stages to analyse",
              ",".join(H.get("stages_to_analyze") or []),
@@ -711,7 +758,7 @@ class App:
             messagebox.showwarning(
                 "Problems found",
                 f"{fail} of {total} recording(s) would fail.\n\nThe log lists each one and "
-                "why. The most common causes are a missing scoring spreadsheet, or a "
+                "why. The most common causes are a missing sleep stage Excel sheet, or a "
                 "spreadsheet whose times don't line up with the recording.\n\nFix those "
                 "before running — a full run takes hours.")
         elif warn_n:
