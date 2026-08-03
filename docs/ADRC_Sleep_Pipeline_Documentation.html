@@ -660,6 +660,8 @@ scripts/            launchers (run.sh, run.bat) + the smart updater (update.py)<
 <hr>
 <h2 id="outputs--46-how-to-read-a-new-run-in-five-minutes">4.6 How to read a new run in five minutes</h2>
 <ol><li><strong><code>preflight.csv</code></strong> (or <code>preflight_pairing.csv</code>) — did every night pair with the right scoring file? Anything with a <code>FAIL</code> status, or <code>pairing_ambiguous = True</code>, is not a result yet.</li><li><strong><code>gallery.html</code></strong> — click <strong>"⚠ Alignment failed"</strong>. If anything appears there, fix it before reading anything else.</li><li><strong><code>cohort_report.html</code></strong> → "Key takeaways" at the top.</li><li><strong><code>pct_epochs_rejected</code></strong> in the master CSV — sort descending. Anything over 50 %?</li><li>For those, open their <code>qc_report_*.html</code> and look at <code>night_overview_*.png</code>: is the loss spread across the night (a noisy recording) or concentrated (a lead came off)?</li><li><strong><code>{STAGE}_r2</code></strong> — anything below 0.90 gets eyes on its <code>stage_spectra_*.png</code>.</li><li><strong><code>{STAGE}_clean_minutes</code></strong> — is there enough of the stage you care about to say anything at all?</li><li><strong>Section 6 of the report</strong> — did the biomarker table actually match your participants?</li><li><strong>Section 8</strong> — the biphasic result. Check the <strong>linkage match rate</strong> first: a low one means most of the cohort is missing from this section entirely. Then read <code>supports_biphasic</code>, not <code>quadratic_p</code>.</li></ol></div></main></div><button class='toplink' title='Back to top'>&#8593;</button><script>
+(function(){
+'use strict';
 const pages=[...document.querySelectorAll('.page')];
 const links=[...document.querySelectorAll('.navlink')];
 function show(id,push){
@@ -667,7 +669,10 @@ function show(id,push){
   links.forEach(l=>l.classList.toggle('active',l.dataset.page===id));
   document.querySelectorAll('.subnav').forEach(s=>s.classList.toggle('show',s.dataset.for===id));
   window.scrollTo({top:0,behavior:'instant'});
-  if(push!==false) history.replaceState(null,'','#'+id);
+  // This file is meant to be opened straight off disk, and some browsers refuse
+  // history.replaceState on a file:// URL with a SecurityError. Losing the address-bar
+  // anchor is cosmetic; letting the exception escape would abort the click handler.
+  if(push!==false){try{history.replaceState(null,'','#'+id);}catch(e){}}
 }
 links.forEach(l=>l.addEventListener('click',e=>{e.preventDefault();show(l.dataset.page)}));
 document.addEventListener('click',e=>{
@@ -697,7 +702,10 @@ box.addEventListener('input',()=>{
       box.value='';res.style.display='none';});
     res.appendChild(a);});
 });
-const top=document.querySelector('.toplink');
-addEventListener('scroll',()=>top.classList.toggle('show',scrollY>500));
-top.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
+const topBtn=document.querySelector('.toplink');
+if(topBtn){
+  addEventListener('scroll',()=>topBtn.classList.toggle('show',scrollY>500));
+  topBtn.addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
+}
+})();
 </script></body></html>
